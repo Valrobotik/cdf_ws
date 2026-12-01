@@ -7,11 +7,14 @@
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
 #include "nav2_behavior_tree/behavior_tree_engine.hpp"
+#include "nav2_ros_common/service_client.hpp"
 #include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp/executors.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
+#include "std_srvs/srv/trigger.hpp"
 
 using namespace std::chrono_literals;
 
@@ -132,6 +135,21 @@ int main(int argc, char ** argv)
   auto node = std::make_shared<nav2::LifecycleNode>("alternate_goals_mission");
   node->configure();
   node->activate();
+
+  nav2::ServiceClient<std_srvs::srv::Trigger> active_client(
+    "/lifecycle_manager_nav2/is_active", node);
+  while (rclcpp::ok()) {
+    auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
+    std_srvs::srv::Trigger::Response::SharedPtr response;
+    try {
+      if (active_client.invoke(request, response, 2s) && response->success) {
+        break;
+      }
+    } catch (const std::exception &) {
+      // Lifecycle manager is not up yet.
+    }
+    rclcpp::sleep_for(500ms);
+  }
 
   auto nav_client =
     rclcpp_action::create_client<nav2_msgs::action::NavigateToPose>(

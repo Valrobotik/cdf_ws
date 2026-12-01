@@ -66,6 +66,7 @@ target_link_libraries(alternate_goals_mission
   rclcpp::rclcpp
   rclcpp_action::rclcpp_action
   nav2_msgs::nav2_msgs__rosidl_typesupport_cpp
+  std_srvs::std_srvs__rosidl_typesupport_cpp
   nav2_behavior_tree::nav2_behavior_tree
   nav2_ros_common::nav2_ros_common
   ament_index_cpp::ament_index_cpp
