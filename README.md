@@ -117,9 +117,11 @@ ros2 launch stepper_foc_1_hw stepper_foc_test.launch.py
 
 # Navigation (simulation)
 ros2 launch bnav nav.launch.py sim:=true
+ros2 launch bnav nav.launch.py sim:=true mission:=box
 
 # Navigation (matériel réel)
 ros2 launch bnav nav.launch.py sim:=false
+ros2 launch bnav nav.launch.py sim:=false mission:=box
 
 # Détection de marqueurs ArUco (simulation)
 ros2 launch aruco_pose_estimation aruco_pose_estimation.launch.py sim:=true

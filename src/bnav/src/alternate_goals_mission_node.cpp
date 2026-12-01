@@ -7,9 +7,11 @@
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
 #include "nav2_behavior_tree/behavior_tree_engine.hpp"
+#include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
+#include "rclcpp_action/rclcpp_action.hpp"
 
 using namespace std::chrono_literals;
 
@@ -25,7 +27,8 @@ public:
     groot_port_(node_->declare_parameter<int>("groot_port", 3003)),
     retry_delay_ms_(node_->declare_parameter<int>("retry_delay_ms", 2000)),
     plugin_libs_(node_->declare_parameter<std::vector<std::string>>(
-      "plugin_libs", defaultPluginLibs()))
+      "plugin_libs", defaultPluginLibs())),
+    repeat_(node_->declare_parameter<bool>("repeat", true))
   {
     engine_ = std::make_unique<nav2_behavior_tree::BehaviorTreeEngine>(plugin_libs_, node_);
 
@@ -33,25 +36,30 @@ public:
     blackboard_->set("node", node_);
     blackboard_->set<std::chrono::milliseconds>("server_timeout", 20s);
     blackboard_->set<std::chrono::milliseconds>("bt_loop_duration", 10ms);
-    blackboard_->set<std::chrono::milliseconds>("wait_for_service_timeout", 1000ms);
+    blackboard_->set<std::chrono::milliseconds>("wait_for_service_timeout", 5000ms);
 
     executor_.add_node(node_->get_node_base_interface());
   }
 
-  void run()
+  bool run()
   {
     while (rclcpp::ok()) {
-      runTreeOnce();
+      const auto status = runTreeOnce();
+
+      if (!repeat_) {
+        return status == nav2_behavior_tree::BtStatus::SUCCEEDED;
+      }
 
       if (!rclcpp::ok()) {
         break;
       }
       rclcpp::sleep_for(std::chrono::milliseconds(retry_delay_ms_));
     }
+    return true;
   }
 
 private:
-  void runTreeOnce()
+  nav2_behavior_tree::BtStatus runTreeOnce()
   {
     try {
       auto tree = engine_->createTreeFromFile(bt_xml_, blackboard_);
@@ -69,10 +77,11 @@ private:
 
       RCLCPP_INFO(
         node_->get_logger(), "Behavior tree finished: %s", statusName(status));
+      return status;
     } catch (const std::exception & e) {
       RCLCPP_ERROR(
-        node_->get_logger(), "Behavior tree failed (%s), retrying in %d ms",
-        e.what(), retry_delay_ms_);
+        node_->get_logger(), "Behavior tree failed: %s", e.what());
+      return nav2_behavior_tree::BtStatus::FAILED;
     }
   }
 
@@ -86,6 +95,7 @@ private:
     return {
       "nav2_navigate_to_pose_action_bt_node",
       "random_pose_in_square_bt_node",
+      "box_mission_bt_nodes",
     };
   }
 
@@ -107,6 +117,7 @@ private:
   int groot_port_;
   int retry_delay_ms_;
   std::vector<std::string> plugin_libs_;
+  bool repeat_;
   std::unique_ptr<nav2_behavior_tree::BehaviorTreeEngine> engine_;
   BT::Blackboard::Ptr blackboard_;
   rclcpp::executors::SingleThreadedExecutor executor_;
@@ -119,11 +130,22 @@ int main(int argc, char ** argv)
   rclcpp::init(argc, argv);
 
   auto node = std::make_shared<nav2::LifecycleNode>("alternate_goals_mission");
-  node->autostart();
+  node->configure();
+  node->activate();
+
+  auto nav_client =
+    rclcpp_action::create_client<nav2_msgs::action::NavigateToPose>(
+    node, "navigate_to_pose");
+  while (rclcpp::ok() && !nav_client->wait_for_action_server(1s)) {
+    RCLCPP_INFO(node->get_logger(), "Waiting for navigate_to_pose action server");
+  }
 
   try {
     bnav::MissionRunner runner(node);
-    runner.run();
+    if (!runner.run()) {
+      rclcpp::shutdown();
+      return 1;
+    }
   } catch (const std::exception & e) {
     RCLCPP_FATAL(node->get_logger(), "Mission runner failed to start: %s", e.what());
     rclcpp::shutdown();

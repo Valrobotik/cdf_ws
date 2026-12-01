@@ -1,0 +1,22 @@
+<root BTCPP_format="4" main_tree_to_execute="BoxMission">
+  <BehaviorTree ID="BoxMission">
+    <Sequence>
+      <RetryUntilSuccessful num_attempts="20">
+        <Sequence>
+          <Grab enable="false" service_name="/vacuum/front"/>
+
+          <SelectBox approach="{approach}" drop="{drop}"
+              approach_offset="0.225"
+              box_long_axis="y"
+              drop_x="1.5" drop_y="1.0" drop_yaw="0.0"
+              drop_frame="table"/>
+
+          <NavigateToPose goal="{approach}"/>
+          <Grab enable="true" service_name="/vacuum/front"/>
+          <NavigateToPose goal="{drop}"/>
+          <Grab enable="false" service_name="/vacuum/front"/>
+        </Sequence>
+      </RetryUntilSuccessful>
+    </Sequence>
+  </BehaviorTree>
+</root>

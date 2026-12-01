@@ -17,6 +17,12 @@ find_package(nav2_ros_common REQUIRED)
 find_package(nav2_costmap_2d REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(pluginlib REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+find_package(behaviortree_cpp REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(rclcpp REQUIRED)
 
 ament_python_install_package(${PROJECT_NAME})
 
@@ -42,9 +48,24 @@ target_link_libraries(random_pose_in_square_bt_node
 install(TARGETS random_pose_in_square_bt_node
   LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
 
+add_library(box_mission_bt_nodes SHARED src/box_mission_bt_nodes.cpp)
+target_include_directories(box_mission_bt_nodes PRIVATE include)
+target_link_libraries(box_mission_bt_nodes
+  nav2_behavior_tree::nav2_behavior_tree
+  behaviortree_cpp::behaviortree_cpp
+  tf2_ros::tf2_ros
+  tf2_geometry_msgs::tf2_geometry_msgs
+  std_srvs::std_srvs__rosidl_typesupport_cpp
+  geometry_msgs::geometry_msgs__rosidl_typesupport_cpp
+  rclcpp::rclcpp)
+install(TARGETS box_mission_bt_nodes
+  LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
+
 add_executable(alternate_goals_mission src/alternate_goals_mission_node.cpp)
 target_link_libraries(alternate_goals_mission
   rclcpp::rclcpp
+  rclcpp_action::rclcpp_action
+  nav2_msgs::nav2_msgs__rosidl_typesupport_cpp
   nav2_behavior_tree::nav2_behavior_tree
   nav2_ros_common::nav2_ros_common
   ament_index_cpp::ament_index_cpp
