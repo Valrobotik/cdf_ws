@@ -3,6 +3,7 @@ project(cdf_vacuum_gripper)
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(gz-sim REQUIRED)
 find_package(gz-plugin REQUIRED COMPONENTS register)
@@ -17,6 +18,7 @@ target_link_libraries(cdf_vacuum_gripper
   gz-plugin::register
   rclcpp::rclcpp
   std_srvs::std_srvs__rosidl_typesupport_cpp
+  std_msgs::std_msgs__rosidl_typesupport_cpp
 )
 
 install(TARGETS cdf_vacuum_gripper

@@ -17,7 +17,8 @@ import math
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseArray
+from geometry_msgs.msg import PoseArray, PoseWithCovarianceStamped
+from std_msgs.msg import Bool
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -35,6 +36,10 @@ class BoxObstaclesNode(Node):
         self.base_map_topic = p("base_map_topic", "/map").value
         self.grid_topic = p("grid_topic", "/box_map").value
         self.viz_topic = p("viz_topic", "/box_obstacles/markers").value
+        self.robot_pose_topic = p("robot_pose_topic", "/pose").value
+        self.attached_topic = p("attached_topic", "/vacuum/front/attached").value
+        self.held_box_max_distance = p("held_box_max_distance", 0.40).value
+        self.robot_pose_timeout = p("robot_pose_timeout", 1.0).value
         self.box_length = p("box_length", 0.32).value
         self.box_width = p("box_width", 0.11).value
         self.footprint_padding = p("footprint_padding", 0.0).value
@@ -45,6 +50,9 @@ class BoxObstaclesNode(Node):
 
         self.tracker = BoxTracker(p("association_distance", 0.08).value, self.timeout,
                                   p("max_boxes", 15).value)
+        self.robot_pose = None
+        self.robot_pose_stamp = 0.0
+        self.attached = False
         self.base_map = None
         self.last_grid = None
         self.last_publish = 0.0
@@ -53,6 +61,9 @@ class BoxObstaclesNode(Node):
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, self.base_map_topic, self.on_base_map, latched)
         self.create_subscription(PoseArray, self.boxes_topic, self.on_boxes, 10)
+        self.create_subscription(
+            PoseWithCovarianceStamped, self.robot_pose_topic, self.on_robot_pose, 10)
+        self.create_subscription(Bool, self.attached_topic, self.on_attached, 10)
         self.grid_pub = self.create_publisher(OccupancyGrid, self.grid_topic, latched)
         self.viz_pub = self.create_publisher(MarkerArray, self.viz_topic, 10)
         self.create_timer(1.0 / publish_rate, self.on_timer)
@@ -75,10 +86,26 @@ class BoxObstaclesNode(Node):
         if self.tracker.update(boxes, self.now_s()):
             self.get_logger().warning("too many boxes, ignoring extras", throttle_duration_sec=5.0)
 
+    def on_robot_pose(self, msg):
+        self.robot_pose = msg.pose.pose.position
+        self.robot_pose_stamp = self.now_s()
+
+    def on_attached(self, msg):
+        self.attached = msg.data
+
     def on_timer(self):
         self.tracker.expire(self.now_s(), self.no_message_timeout)
         boxes = self.tracker.boxes()
         stamp = self.get_clock().now().to_msg()
+
+        # While carrying, ignore every box in the robot's immediate
+        # neighborhood. This covers the held box plus a box that ArUco may
+        # still report at the suction cup. Boxes farther away stay obstacles.
+        if (self.robot_pose is not None and
+                self.now_s() - self.robot_pose_stamp < self.robot_pose_timeout):
+            radius = self.held_box_max_distance if self.attached else 0.22
+            boxes = [b for b in boxes if math.hypot(
+                b["x"] - self.robot_pose.x, b["y"] - self.robot_pose.y) > radius]
 
         if self.base_map is None:
             self.get_logger().warning(f"waiting for {self.base_map_topic}", throttle_duration_sec=5.0)

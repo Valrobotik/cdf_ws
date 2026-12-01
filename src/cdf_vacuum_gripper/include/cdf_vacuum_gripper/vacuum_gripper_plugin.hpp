@@ -4,6 +4,7 @@
 #include <gz/sim/EntityComponentManager.hh>
 #include <gz/sim/System.hh>
 #include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_srvs/srv/set_bool.hpp>
 
 #include <condition_variable>
@@ -55,6 +56,7 @@ private:
 
   std::shared_ptr<rclcpp::Node> node_;
   rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr service_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr attached_pub_;
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
   std::thread executorThread_;
 

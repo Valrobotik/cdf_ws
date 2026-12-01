@@ -64,15 +64,10 @@ public:
       BT::InputPort<std::string>("table_frame", "table", "table frame"),
       BT::InputPort<double>("table_center_x", 1.5, "table centre x"),
       BT::InputPort<double>("table_center_y", 1.0, "table centre y"),
-      BT::InputPort<double>("drop_x", 1.5, "drop x"),
-      BT::InputPort<double>("drop_y", 1.0, "drop y"),
-      BT::InputPort<double>("drop_yaw", 0.0, "drop yaw"),
-      BT::InputPort<std::string>("drop_frame", "table", "drop frame"),
       BT::InputPort<double>("attempt_tolerance", 0.08, "same-box tolerance"),
       BT::InputPort<std::string>("box_long_axis", "x", "box long axis in tag frame"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch"),
-      BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
     };
   }
 
@@ -92,18 +87,14 @@ public:
       return BT::NodeStatus::FAILURE;
     }
 
-    double offset, pre_distance, cx, cy, dx, dy, dyaw, tolerance;
-    std::string map_frame, table_frame, drop_frame, long_axis;
+    double offset, pre_distance, cx, cy, tolerance;
+    std::string map_frame, table_frame, long_axis;
     getInput("approach_offset", offset);
     getInput("pre_grasp_distance", pre_distance);
     getInput("map_frame", map_frame);
     getInput("table_frame", table_frame);
     getInput("table_center_x", cx);
     getInput("table_center_y", cy);
-    getInput("drop_x", dx);
-    getInput("drop_y", dy);
-    getInput("drop_yaw", dyaw);
-    getInput("drop_frame", drop_frame);
     getInput("attempt_tolerance", tolerance);
     getInput("box_long_axis", long_axis);
 
@@ -113,19 +104,11 @@ public:
     center_table.pose.position.y = cy;
     center_table.pose.orientation.w = 1.0;
 
-    geometry_msgs::msg::PoseStamped drop_src;
-    drop_src.header.frame_id = drop_frame;
-    drop_src.pose.position.x = dx;
-    drop_src.pose.position.y = dy;
-    drop_src.pose.orientation.z = std::sin(dyaw / 2.0);
-    drop_src.pose.orientation.w = std::cos(dyaw / 2.0);
-
-    geometry_msgs::msg::PoseStamped center_map, drop_map;
+    geometry_msgs::msg::PoseStamped center_map;
     bool transformed = false;
     for (int attempt = 0; attempt < 50 && rclcpp::ok(); ++attempt) {
       try {
         tf_buffer_->transform(center_table, center_map, map_frame);
-        tf_buffer_->transform(drop_src, drop_map, map_frame);
         transformed = true;
         break;
       } catch (const tf2::TransformException &) {
@@ -208,7 +191,6 @@ public:
         touch.pose.position.x, touch.pose.position.y);
       setOutput("approach", approach);
       setOutput("touch", touch);
-      setOutput("drop", drop_map);
       return BT::NodeStatus::SUCCESS;
     }
 
@@ -228,6 +210,43 @@ private:
   std::condition_variable boxes_cv_;
   geometry_msgs::msg::PoseArray boxes_;
   std::vector<std::pair<double, double>> attempted_;
+};
+
+class SelectDrop : public BT::SyncActionNode
+{
+public:
+  SelectDrop(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf) {}
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<double>("drop_x", 1.5, "deposit x"),
+      BT::InputPort<double>("drop_y", 1.0, "deposit y"),
+      BT::InputPort<double>("drop_yaw", 0.0, "deposit yaw"),
+      BT::InputPort<std::string>("drop_frame", "table", "deposit frame"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
+    };
+  }
+
+  BT::NodeStatus tick() override
+  {
+    double x, y, yaw;
+    std::string frame;
+    getInput("drop_x", x);
+    getInput("drop_y", y);
+    getInput("drop_yaw", yaw);
+    getInput("drop_frame", frame);
+
+    geometry_msgs::msg::PoseStamped drop;
+    drop.header.frame_id = frame;
+    drop.pose.position.x = x;
+    drop.pose.position.y = y;
+    drop.pose.orientation.z = std::sin(yaw / 2.0);
+    drop.pose.orientation.w = std::cos(yaw / 2.0);
+    setOutput("drop", drop);
+    return BT::NodeStatus::SUCCESS;
+  }
 };
 
 class Grab : public nav2_behavior_tree::BtServiceNode<std_srvs::srv::SetBool>
@@ -265,5 +284,6 @@ extern "C" __attribute__((visibility("default")))
 void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
 {
   factory.registerNodeType<SelectBox>("SelectBox");
+  factory.registerNodeType<SelectDrop>("SelectDrop");
   factory.registerNodeType<Grab>("Grab");
 }

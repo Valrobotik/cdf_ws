@@ -8,6 +8,10 @@
         box_length: 0.32
         box_width: 0.11
         footprint_padding: 0.0        # extra margin on top of the Nav2 inflation layer
+        robot_pose_topic: /pose        # ArUco robot pose
+        attached_topic: /vacuum/front/attached
+        held_box_max_distance: 0.40    # m, only the held (closest) box is ignored
+        robot_pose_timeout: 1.0        # s
 
         # Tracking
         timeout: 0.0                  # s to keep a box after it was last seen (0 = drop at once)

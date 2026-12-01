@@ -70,6 +70,8 @@ void VacuumGripper::Configure(
 
   node_ = rclcpp::Node::make_shared("vacuum_gripper_" + cupLinkName_);
   node_->set_parameter(rclcpp::Parameter("use_sim_time", true));
+  attached_pub_ = node_->create_publisher<std_msgs::msg::Bool>(
+    "/vacuum/front/attached", 10);
   service_ = node_->create_service<std_srvs::srv::SetBool>(
     serviceName_,
     std::bind(
