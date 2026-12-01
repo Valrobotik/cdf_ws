@@ -5,13 +5,16 @@
         <Sequence>
           <Grab enable="false" service_name="/vacuum/front"/>
 
-          <SelectBox approach="{approach}" drop="{drop}"
+          <SelectBox approach="{approach}" touch="{touch}" drop="{drop}"
               approach_offset="0.225"
-              box_long_axis="y"
+              pre_grasp_distance="0.10"
+              box_long_axis="x"
               drop_x="1.5" drop_y="1.0" drop_yaw="0.0"
               drop_frame="table"/>
 
           <NavigateToPose goal="{approach}"/>
+          <DriveOnHeading dist_to_travel="0.10" speed="0.05"
+              time_allowance="10.0" disable_collision_checks="true"/>
           <Grab enable="true" service_name="/vacuum/front"/>
           <NavigateToPose goal="{drop}"/>
           <Grab enable="false" service_name="/vacuum/front"/>

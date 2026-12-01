@@ -58,7 +58,8 @@ public:
   static BT::PortsList providedPorts()
   {
     return {
-      BT::InputPort<double>("approach_offset", 0.225, "distance from box centre"),
+      BT::InputPort<double>("approach_offset", 0.225, "touch distance from box centre"),
+      BT::InputPort<double>("pre_grasp_distance", 0.10, "stand-off before touch"),
       BT::InputPort<std::string>("map_frame", "map", "navigation frame"),
       BT::InputPort<std::string>("table_frame", "table", "table frame"),
       BT::InputPort<double>("table_center_x", 1.5, "table centre x"),
@@ -70,6 +71,7 @@ public:
       BT::InputPort<double>("attempt_tolerance", 0.08, "same-box tolerance"),
       BT::InputPort<std::string>("box_long_axis", "x", "box long axis in tag frame"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
     };
   }
@@ -90,9 +92,10 @@ public:
       return BT::NodeStatus::FAILURE;
     }
 
-    double offset, cx, cy, dx, dy, dyaw, tolerance;
+    double offset, pre_distance, cx, cy, dx, dy, dyaw, tolerance;
     std::string map_frame, table_frame, drop_frame, long_axis;
     getInput("approach_offset", offset);
+    getInput("pre_grasp_distance", pre_distance);
     getInput("map_frame", map_frame);
     getInput("table_frame", table_frame);
     getInput("table_center_x", cx);
@@ -182,22 +185,29 @@ public:
         ny = -ny;
       }
 
-      geometry_msgs::msg::PoseStamped approach;
-      approach.header = box_map.header;
-      approach.pose.position.x = box_map.pose.position.x + offset * nx;
-      approach.pose.position.y = box_map.pose.position.y + offset * ny;
+      geometry_msgs::msg::PoseStamped touch;
+      touch.header = box_map.header;
+      touch.pose.position.x = box_map.pose.position.x + offset * nx;
+      touch.pose.position.y = box_map.pose.position.y + offset * ny;
       const double yaw = std::atan2(
-        box_map.pose.position.y - approach.pose.position.y,
-        box_map.pose.position.x - approach.pose.position.x);
-      approach.pose.orientation.z = std::sin(yaw / 2.0);
-      approach.pose.orientation.w = std::cos(yaw / 2.0);
+        box_map.pose.position.y - touch.pose.position.y,
+        box_map.pose.position.x - touch.pose.position.x);
+      touch.pose.orientation.z = std::sin(yaw / 2.0);
+      touch.pose.orientation.w = std::cos(yaw / 2.0);
+
+      geometry_msgs::msg::PoseStamped approach = touch;
+      approach.pose.position.x += pre_distance * nx;
+      approach.pose.position.y += pre_distance * ny;
 
       attempted_.emplace_back(box_map.pose.position.x, box_map.pose.position.y);
       RCLCPP_INFO(
-        node_->get_logger(), "Selected box at %.3f, %.3f; approach %.3f, %.3f",
+        node_->get_logger(),
+        "Selected box at %.3f, %.3f; pre-grasp %.3f, %.3f; touch %.3f, %.3f",
         box_map.pose.position.x, box_map.pose.position.y,
-        approach.pose.position.x, approach.pose.position.y);
+        approach.pose.position.x, approach.pose.position.y,
+        touch.pose.position.x, touch.pose.position.y);
       setOutput("approach", approach);
+      setOutput("touch", touch);
       setOutput("drop", drop_map);
       return BT::NodeStatus::SUCCESS;
     }

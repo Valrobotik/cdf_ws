@@ -103,6 +103,7 @@ def generate_launch_description():
                 'repeat': False,
                 'plugin_libs': [
                     'nav2_navigate_to_pose_action_bt_node',
+                    'nav2_drive_on_heading_bt_node',
                     'box_mission_bt_nodes',
                 ],
             }],
