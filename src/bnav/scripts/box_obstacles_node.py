@@ -18,13 +18,15 @@ import math
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseArray, PoseWithCovarianceStamped
+from rclpy.time import Time
+from tf2_ros import Buffer, TransformListener
 from std_msgs.msg import Bool
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
 
-from bnav.box_map import BoxTracker, rasterize_boxes
+from bnav.box_map import BoxTracker, find_held_box_index, rasterize_boxes
 
 
 class BoxObstaclesNode(Node):
@@ -37,8 +39,12 @@ class BoxObstaclesNode(Node):
         self.grid_topic = p("grid_topic", "/box_map").value
         self.viz_topic = p("viz_topic", "/box_obstacles/markers").value
         self.robot_pose_topic = p("robot_pose_topic", "/pose").value
+        self.robot_base_frame = p("robot_base_frame", "base_link").value
         self.attached_topic = p("attached_topic", "/vacuum/front/attached").value
-        self.held_box_max_distance = p("held_box_max_distance", 0.40).value
+        self.held_forward_min = p("held_forward_min", 0.08).value
+        self.held_forward_max = p("held_forward_max", 0.42).value
+        self.held_lateral_max = p("held_lateral_max", 0.12).value
+        self.held_expected_forward = p("held_expected_forward", 0.215).value
         self.robot_pose_timeout = p("robot_pose_timeout", 1.0).value
         self.box_length = p("box_length", 0.32).value
         self.box_width = p("box_width", 0.11).value
@@ -51,7 +57,10 @@ class BoxObstaclesNode(Node):
         self.tracker = BoxTracker(p("association_distance", 0.08).value, self.timeout,
                                   p("max_boxes", 15).value)
         self.robot_pose = None
+        self.robot_yaw = 0.0
         self.robot_pose_stamp = 0.0
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
         self.attached = False
         self.base_map = None
         self.last_grid = None
@@ -88,6 +97,10 @@ class BoxObstaclesNode(Node):
 
     def on_robot_pose(self, msg):
         self.robot_pose = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        self.robot_yaw = math.atan2(
+            2.0 * (q.w * q.z + q.x * q.y),
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         self.robot_pose_stamp = self.now_s()
 
     def on_attached(self, msg):
@@ -98,14 +111,47 @@ class BoxObstaclesNode(Node):
         boxes = self.tracker.boxes()
         stamp = self.get_clock().now().to_msg()
 
-        # While carrying, ignore every box in the robot's immediate
-        # neighborhood. This covers the held box plus a box that ArUco may
-        # still report at the suction cup. Boxes farther away stay obstacles.
-        if (self.robot_pose is not None and
+        # Prefer the map->base_link TF; /pose is only a fallback because it
+        # depends on the robot ArUco tag being visible.
+        if self.base_map is not None:
+            try:
+                tf = self.tf_buffer.lookup_transform(
+                    self.base_map.header.frame_id, self.robot_base_frame, Time())
+                self.robot_pose = tf.transform.translation
+                q = tf.transform.rotation
+                self.robot_yaw = math.atan2(
+                    2.0 * (q.w * q.z + q.x * q.y),
+                    1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                self.robot_pose_stamp = self.now_s()
+            except Exception:
+                pass
+
+        # When the vacuum is holding a box, remove exactly that box from the
+        # obstacle map. It is identified geometrically in the robot base
+        # frame; every other box remains an obstacle.
+        if (self.attached and self.robot_pose is not None and
                 self.now_s() - self.robot_pose_stamp < self.robot_pose_timeout):
-            radius = self.held_box_max_distance if self.attached else 0.22
-            boxes = [b for b in boxes if math.hypot(
-                b["x"] - self.robot_pose.x, b["y"] - self.robot_pose.y) > radius]
+            held_index = find_held_box_index(
+                boxes, self.robot_pose.x, self.robot_pose.y, self.robot_yaw,
+                forward_min=self.held_forward_min,
+                forward_max=self.held_forward_max,
+                lateral_max=self.held_lateral_max,
+                expected_forward=self.held_expected_forward)
+            if held_index is not None:
+                b = boxes[held_index]
+                dx = b["x"] - self.robot_pose.x
+                dy = b["y"] - self.robot_pose.y
+                forward = math.cos(self.robot_yaw) * dx + math.sin(self.robot_yaw) * dy
+                lateral = -math.sin(self.robot_yaw) * dx + math.cos(self.robot_yaw) * dy
+                self.get_logger().info(
+                    f"Held box at forward={forward:.3f}, lateral={lateral:.3f}; "
+                    "excluding it from /box_map",
+                    throttle_duration_sec=1.0)
+                boxes = boxes[:held_index] + boxes[held_index + 1:]
+            else:
+                self.get_logger().warning(
+                    "Vacuum attached but no box found in the gripper zone",
+                    throttle_duration_sec=2.0)
 
         if self.base_map is None:
             self.get_logger().warning(f"waiting for {self.base_map_topic}", throttle_duration_sec=5.0)

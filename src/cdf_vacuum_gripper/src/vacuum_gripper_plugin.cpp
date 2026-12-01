@@ -172,6 +172,9 @@ void VacuumGripper::PreUpdate(
     attachPending_ = false;
     heldStone_ = pendingStone_;
     pendingStone_ = gz::sim::kNullEntity;
+    std_msgs::msg::Bool attached;
+    attached.data = true;
+    attached_pub_->publish(attached);
     responseSuccess_ = true;
     responseMessage_ = "Stone attached";
     responseReady_ = true;
@@ -254,6 +257,9 @@ void VacuumGripper::PreUpdate(
       }
       jointEntities_.clear();
       heldStone_ = gz::sim::kNullEntity;
+      std_msgs::msg::Bool attached;
+      attached.data = false;
+      attached_pub_->publish(attached);
       responseSuccess_ = true;
       responseMessage_ = "Stone released";
     }

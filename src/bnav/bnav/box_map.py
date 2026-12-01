@@ -113,3 +113,40 @@ def rasterize_boxes(boxes, width, height, resolution, origin_x, origin_y,
         mask = (np.abs(u) <= hl) & (np.abs(v) <= hw)
         grid[j0:j1, i0:i1][mask] = 100
     return grid
+
+def find_held_box_index(boxes, robot_x, robot_y, robot_yaw,
+                        forward_min=0.08, forward_max=0.42,
+                        lateral_max=0.12, expected_forward=0.215):
+    """
+    Return the index of the box that is currently inside the gripper capture
+    zone, or None.
+
+    The zone is expressed in the robot base frame:
+      forward  = distance along the robot heading
+      lateral  = signed distance to the left of that heading
+
+    Only one box is selected. This is deliberately narrow: boxes that are
+    merely "near the robot" must stay in the obstacle map.
+    """
+    c, s = math.cos(robot_yaw), math.sin(robot_yaw)
+    best_index = None
+    best_score = float("inf")
+
+    for i, b in enumerate(boxes):
+        dx = b["x"] - robot_x
+        dy = b["y"] - robot_y
+        forward = c * dx + s * dy
+        lateral = -s * dx + c * dy
+        if not (forward_min <= forward <= forward_max):
+            continue
+        if abs(lateral) > lateral_max:
+            continue
+
+        # Prefer the box closest to the expected centre position of a box
+        # held against the suction cup.
+        score = abs(forward - expected_forward) + 2.0 * abs(lateral)
+        if score < best_score:
+            best_score = score
+            best_index = i
+
+    return best_index

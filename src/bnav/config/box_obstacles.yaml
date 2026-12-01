@@ -8,9 +8,13 @@
         box_length: 0.32
         box_width: 0.11
         footprint_padding: 0.0        # extra margin on top of the Nav2 inflation layer
-        robot_pose_topic: /pose        # ArUco robot pose
+        robot_pose_topic: /pose        # ArUco robot pose fallback
+        robot_base_frame: base_link    # TF fallback for the robot pose
         attached_topic: /vacuum/front/attached
-        held_box_max_distance: 0.40    # m, only the held (closest) box is ignored
+        held_forward_min: 0.08        # m, gripper capture zone in base_link
+        held_forward_max: 0.42
+        held_lateral_max: 0.12
+        held_expected_forward: 0.215  # cup 0.16 + half box width 0.055
         robot_pose_timeout: 1.0        # s
 
         # Tracking
