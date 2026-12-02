@@ -15,8 +15,10 @@ services:
     volumes:
       - ..:/home/ws
 
-    #environment:
-      #ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+    environment:
+      ROS_DOMAIN_ID: "96"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: SUBNET
+      ROS_LOCALHOST_ONLY: "0"
 
     # devices:
     #   - /dev/ttyACM0
