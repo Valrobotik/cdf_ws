@@ -9,12 +9,7 @@
           <SelectBox approach="{approach}" touch="{touch}"
               approach_alternate="{approach_alternate}"
               touch_alternate="{touch_alternate}"
-              approach_offset="0.225"
-              pre_grasp_distance="0.10"
-              box_long_axis="x"
-              drop_locations="{drop_locations}"
-              drop_frame="table"
-              drop_clearance="0.25"/>
+              drop_config="{drop_locations}"/>
 
           <Fallback name="BoxApproach">
             <Sequence>
@@ -24,6 +19,9 @@
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
             <Sequence>
+              <!-- Back out of the inflation of the box before trying the
+                   other side, instead of driving through it. -->
+              <BackUp backup_dist="0.25" backup_speed="0.05" time_allowance="10.0"/>
               <NavigateToPose goal="{approach_alternate}"/>
               <DriveOnHeading dist_to_travel="0.10" speed="0.05"
                   time_allowance="10.0" disable_collision_checks="true"/>
@@ -34,12 +32,7 @@
           <ClearEntireCostmap service_name="/local_costmap/clear_entirely_local_costmap"/>
 
           <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
-              drop_locations="{drop_locations}"
-              drop_frame="table"
-              drop_clearance="0.25"
-              table_center_x="1.5"
-              table_center_y="1.0"
-              drop_robot_offset="0.215"/>
+              drop_config="{drop_locations}"/>
           <Fallback name="DropNavigation">
             <NavigateToPose goal="{drop}"/>
             <Sequence>

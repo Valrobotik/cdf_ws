@@ -34,12 +34,36 @@ struct DropLocation
   double yaw;
 };
 
-std::vector<DropLocation> parse_drop_locations(const std::string & spec)
+struct DropConfig
 {
+  std::string frame;
   std::vector<DropLocation> locations;
+};
+
+// Fixed geometry of this robot and its play area. Keeping these here avoids
+// repeating constants as BehaviorTree ports.
+constexpr double kApproachOffset = 0.225;   // box centre -> touch pose distance
+constexpr double kPreGraspDistance = 0.10;  // stand-off before the touch pose
+constexpr double kAttemptTolerance = 0.08;  // same box if within this distance
+constexpr double kDropClearance = 0.25;     // box is at a deposit if closer than this
+constexpr double kDropRobotOffset = 0.215;  // box centre -> robot base offset
+constexpr double kTableCenterX = 1.5;       // table centre, used to pick inside side
+constexpr double kTableCenterY = 1.0;       // table centre, used to pick inside side
+
+DropConfig parse_drop_config(const std::string & spec)
+{
+  DropConfig config{"table", {}};
   std::stringstream entries(spec);
   std::string entry;
+  bool first = true;
   while (std::getline(entries, entry, ';')) {
+    if (first) {
+      first = false;
+      if (entry.find(',') == std::string::npos) {
+        config.frame = entry;
+        continue;
+      }
+    }
     std::stringstream fields(entry);
     std::string sx, sy, syaw;
     if (!std::getline(fields, sx, ',') || !std::getline(fields, sy, ',')) {
@@ -47,12 +71,13 @@ std::vector<DropLocation> parse_drop_locations(const std::string & spec)
     }
     std::getline(fields, syaw, ',');
     try {
-      locations.push_back({std::stod(sx), std::stod(sy), syaw.empty() ? 0.0 : std::stod(syaw)});
+      config.locations.push_back(
+        {std::stod(sx), std::stod(sy), syaw.empty() ? 0.0 : std::stod(syaw)});
     } catch (const std::exception &) {
       // Ignore malformed list entries.
     }
   }
-  return locations;
+  return config;
 }
 
 class SelectBox : public BT::SyncActionNode
@@ -88,18 +113,8 @@ public:
   static BT::PortsList providedPorts()
   {
     return {
-      BT::InputPort<double>("approach_offset", 0.225, "touch distance from box centre"),
-      BT::InputPort<double>("pre_grasp_distance", 0.10, "stand-off before touch"),
-      BT::InputPort<std::string>("map_frame", "map", "navigation frame"),
-      BT::InputPort<std::string>("table_frame", "table", "table frame"),
-      BT::InputPort<double>("table_center_x", 1.5, "table centre x"),
-      BT::InputPort<double>("table_center_y", 1.0, "table centre y"),
-      BT::InputPort<double>("drop_robot_offset", 0.215, "box centre -> robot base distance"),
-      BT::InputPort<double>("attempt_tolerance", 0.08, "same-box tolerance"),
-      BT::InputPort<std::string>("box_long_axis", "x", "box long axis in tag frame"),
-      BT::InputPort<std::string>("drop_locations", "", "deposit locations: x,y,yaw;..."),
-      BT::InputPort<std::string>("drop_frame", "table", "deposit frame"),
-      BT::InputPort<double>("drop_clearance", 0.25, "deposit exclusion radius"),
+      BT::InputPort<std::string>(
+        "drop_config", "", "deposit frame and locations: frame;x,y,yaw;..."),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach_alternate"),
@@ -123,24 +138,16 @@ public:
       return BT::NodeStatus::FAILURE;
     }
 
-    double offset, pre_distance, cx, cy, tolerance, drop_clearance;
-    std::string map_frame, table_frame, long_axis, drop_spec, drop_frame;
-    getInput("approach_offset", offset);
-    getInput("pre_grasp_distance", pre_distance);
-    getInput("map_frame", map_frame);
-    getInput("table_frame", table_frame);
-    getInput("table_center_x", cx);
-    getInput("table_center_y", cy);
-    getInput("attempt_tolerance", tolerance);
-    getInput("box_long_axis", long_axis);
-    getInput("drop_locations", drop_spec);
-    getInput("drop_frame", drop_frame);
-    getInput("drop_clearance", drop_clearance);
+    std::string drop_spec;
+    getInput("drop_config", drop_spec);
+    const auto drop_config = parse_drop_config(drop_spec);
+    constexpr const char * map_frame = "map";    // navigation/costmap frame
+    constexpr const char * table_frame = "table";  // frame of the table area
 
     geometry_msgs::msg::PoseStamped center_table;
     center_table.header.frame_id = table_frame;
-    center_table.pose.position.x = cx;
-    center_table.pose.position.y = cy;
+    center_table.pose.position.x = kTableCenterX;
+    center_table.pose.position.y = kTableCenterY;
     center_table.pose.orientation.w = 1.0;
 
     geometry_msgs::msg::PoseStamped center_map;
@@ -157,14 +164,14 @@ public:
     if (!transformed) {
       RCLCPP_WARN(
         node_->get_logger(), "Cannot transform %s -> %s (is ArUco calibrated?)",
-        table_frame.c_str(), map_frame.c_str());
+        table_frame, map_frame);
       return BT::NodeStatus::FAILURE;
     }
 
     std::vector<std::pair<double, double>> drop_points_map;
-    for (const auto & drop : parse_drop_locations(drop_spec)) {
+    for (const auto & drop : drop_config.locations) {
       geometry_msgs::msg::PoseStamped drop_table;
-      drop_table.header.frame_id = drop_frame;
+      drop_table.header.frame_id = drop_config.frame;
       drop_table.pose.position.x = drop.x;
       drop_table.pose.position.y = drop.y;
       drop_table.pose.orientation.w = 1.0;
@@ -195,7 +202,7 @@ public:
       bool at_deposit = false;
       for (const auto & p : drop_points_map) {
         if (std::hypot(box_map.pose.position.x - p.first,
-            box_map.pose.position.y - p.second) < drop_clearance)
+            box_map.pose.position.y - p.second) < kDropClearance)
         {
           at_deposit = true;
           break;
@@ -208,7 +215,7 @@ public:
       bool attempted = false;
       for (const auto & p : attempted_) {
         if (std::hypot(box_map.pose.position.x - p.first,
-            box_map.pose.position.y - p.second) < tolerance)
+            box_map.pose.position.y - p.second) < kAttemptTolerance)
         {
           attempted = true;
           break;
@@ -221,12 +228,8 @@ public:
       // The box long axis is local x.  Pick the long side facing the
       // table centre, then put the robot in front of that side.
       const double box_yaw = tf2::getYaw(box_map.pose.orientation);
-      double ux = std::cos(box_yaw);
-      double uy = std::sin(box_yaw);
-      if (long_axis == "y") {
-        ux = -std::sin(box_yaw);
-        uy = std::cos(box_yaw);
-      }
+      const double ux = std::cos(box_yaw);
+      const double uy = std::sin(box_yaw);
       double nx = -uy;
       double ny = ux;
       double side = (center_map.pose.position.x - box_map.pose.position.x) * nx +
@@ -239,8 +242,8 @@ public:
       const auto make_touch = [&](double nx_side, double ny_side) {
           geometry_msgs::msg::PoseStamped touch;
           touch.header = box_map.header;
-          touch.pose.position.x = box_map.pose.position.x + offset * nx_side;
-          touch.pose.position.y = box_map.pose.position.y + offset * ny_side;
+          touch.pose.position.x = box_map.pose.position.x + kApproachOffset * nx_side;
+          touch.pose.position.y = box_map.pose.position.y + kApproachOffset * ny_side;
           const double yaw = std::atan2(
             box_map.pose.position.y - touch.pose.position.y,
             box_map.pose.position.x - touch.pose.position.x);
@@ -251,8 +254,8 @@ public:
       const auto make_approach = [&](const geometry_msgs::msg::PoseStamped & touch,
           double nx_side, double ny_side) {
           geometry_msgs::msg::PoseStamped approach = touch;
-          approach.pose.position.x += pre_distance * nx_side;
-          approach.pose.position.y += pre_distance * ny_side;
+          approach.pose.position.x += kPreGraspDistance * nx_side;
+          approach.pose.position.y += kPreGraspDistance * ny_side;
           return approach;
         };
 
@@ -326,13 +329,8 @@ public:
   static BT::PortsList providedPorts()
   {
     return {
-      BT::InputPort<std::string>("drop_locations", "", "deposit locations: x,y,yaw;..."),
-      BT::InputPort<std::string>("drop_frame", "table", "deposit frame"),
-      BT::InputPort<std::string>("map_frame", "map", "navigation frame"),
-      BT::InputPort<double>("drop_clearance", 0.25, "occupied-location radius"),
-      BT::InputPort<double>("table_center_x", 1.5, "table centre x"),
-      BT::InputPort<double>("table_center_y", 1.0, "table centre y"),
-      BT::InputPort<double>("drop_robot_offset", 0.215, "box centre -> robot base distance"),
+      BT::InputPort<std::string>(
+        "drop_config", "", "deposit frame and locations: frame;x,y,yaw;..."),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_alternate"),
     };
@@ -340,17 +338,12 @@ public:
 
   BT::NodeStatus tick() override
   {
-    std::string spec, drop_frame, map_frame;
-    double clearance, center_x, center_y, robot_offset;
-    getInput("drop_locations", spec);
-    getInput("drop_frame", drop_frame);
-    getInput("map_frame", map_frame);
-    getInput("drop_clearance", clearance);
-    getInput("table_center_x", center_x);
-    getInput("table_center_y", center_y);
-    getInput("drop_robot_offset", robot_offset);
-
-    const auto locations = parse_drop_locations(spec);
+    std::string spec;
+    getInput("drop_config", spec);
+    const auto drop_config = parse_drop_config(spec);
+    const auto & locations = drop_config.locations;
+    const std::string & drop_frame = drop_config.frame;
+    constexpr const char * map_frame = "map";  // navigation/costmap frame
     if (locations.empty()) {
       RCLCPP_WARN(node_->get_logger(), "No drop locations configured");
       return BT::NodeStatus::FAILURE;
@@ -384,15 +377,12 @@ public:
         continue;
       }
 
-      // The list contains box centres. The robot base must stand one
-      // gripper/box offset behind the box along the robot heading. The box
-      // long side is perpendicular to that heading, i.e. the listed yaw is
-      // the approach direction and the box itself is rotated by +90 degrees.
-      // The listed angle is the box wall direction; the robot/box drop
-      // heading is rotated +90 degrees from it.
+      // The list contains box centres. The listed angle is the box wall
+      // direction; the robot/box drop heading is +90 degrees from it, and the
+      // robot base stands one gripper offset behind the box.
       double yaw = locations[i].yaw + M_PI / 2.0;
-      const double dx = locations[i].x - center_x;
-      const double dy = locations[i].y - center_y;
+      const double dx = locations[i].x - kTableCenterX;
+      const double dy = locations[i].y - kTableCenterY;
       const double heading_to_outside =
         std::cos(yaw) * dx + std::sin(yaw) * dy;
       if (heading_to_outside < 0.0) {
@@ -402,8 +392,8 @@ public:
       const auto robot_pose_for = [&](double heading) {
           geometry_msgs::msg::PoseStamped pose;
           pose.header.frame_id = drop_frame;
-          pose.pose.position.x = locations[i].x - robot_offset * std::cos(heading);
-          pose.pose.position.y = locations[i].y - robot_offset * std::sin(heading);
+          pose.pose.position.x = locations[i].x - kDropRobotOffset * std::cos(heading);
+          pose.pose.position.y = locations[i].y - kDropRobotOffset * std::sin(heading);
           pose.pose.orientation.z = std::sin(heading / 2.0);
           pose.pose.orientation.w = std::cos(heading / 2.0);
           return pose;
@@ -425,7 +415,7 @@ public:
       for (const auto & box : boxes_map) {
         if (std::hypot(
             box.pose.position.x - drop_map.pose.position.x,
-            box.pose.position.y - drop_map.pose.position.y) < clearance)
+            box.pose.position.y - drop_map.pose.position.y) < kDropClearance)
         {
           occupied = true;
           break;

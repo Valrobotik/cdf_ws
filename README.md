@@ -121,7 +121,7 @@ ros2 launch bnav nav.launch.py sim:=true
 ros2 launch bnav nav.launch.py sim:=true mission:=box
 
 ros2 launch bnav nav.launch.py sim:=true mission:=box \
-    drop_locations:="0.25,0.4,0;0.7,0.55,0.785398;0.85,1.0,1.570796;0.25,1.6,0;0.7,1.45,-0.785398"
+    drop_locations:="table;0.25,0.4,0;0.7,0.55,0.785398;0.85,1.0,1.570796;0.25,1.6,0;0.7,1.45,-0.785398"
 
 # Navigation (matériel réel)
 ros2 launch bnav nav.launch.py sim:=false
