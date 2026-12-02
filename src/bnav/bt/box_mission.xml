@@ -28,8 +28,6 @@
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
           </Fallback>
-          <ClearEntireCostmap service_name="/global_costmap/clear_entirely_global_costmap"/>
-          <ClearEntireCostmap service_name="/local_costmap/clear_entirely_local_costmap"/>
 
           <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
               drop_config="{drop_locations}"/>

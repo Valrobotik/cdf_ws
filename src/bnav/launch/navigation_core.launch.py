@@ -18,6 +18,8 @@ def generate_launch_description():
         [FindPackageShare('bnav'), 'maps', 'map.yaml'])
     default_keepout_mask_file = PathJoinSubstitution(
         [FindPackageShare('bnav'), 'maps', 'keepout_mask.yaml'])
+    default_bt_xml = PathJoinSubstitution(
+        [FindPackageShare('bnav'), 'bt', 'navigate_to_pose_no_clear.xml'])
 
     remappings = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
 
@@ -100,7 +102,20 @@ def generate_launch_description():
             [('cmd_vel', 'cmd_vel_nav')]),
         nav_node(
             'nav2_collision_monitor', 'collision_monitor', 'collision_monitor'),
-        nav_node('nav2_bt_navigator', 'bt_navigator', 'bt_navigator'),
+        Node(
+            package='nav2_bt_navigator',
+            executable='bt_navigator',
+            name='bt_navigator',
+            output='screen',
+            parameters=[
+                params_file,
+                {
+                    'use_sim_time': sim,
+                    'default_nav_to_pose_bt_xml': default_bt_xml,
+                },
+            ],
+            remappings=remappings,
+        ),
         nav_node(
             'nav2_waypoint_follower', 'waypoint_follower', 'waypoint_follower'),
 
