@@ -379,15 +379,9 @@ public:
 
       // The list contains box centres. The listed angle is the box wall
       // direction; the robot/box drop heading is +90 degrees from it, and the
-      // robot base stands one gripper offset behind the box.
-      double yaw = locations[i].yaw + M_PI / 2.0;
-      const double dx = locations[i].x - kTableCenterX;
-      const double dy = locations[i].y - kTableCenterY;
-      const double heading_to_outside =
-        std::cos(yaw) * dx + std::sin(yaw) * dy;
-      if (heading_to_outside < 0.0) {
-        yaw += M_PI;
-      }
+      // robot base stands one gripper offset behind the box. Keep this
+      // heading exact; the alternates are only used as navigation fallbacks.
+      const double yaw = locations[i].yaw + M_PI / 2.0;
 
       const auto robot_pose_for = [&](double heading) {
           geometry_msgs::msg::PoseStamped pose;

@@ -21,7 +21,8 @@
             <Sequence>
               <!-- Back out of the inflation of the box before trying the
                    other side, instead of driving through it. -->
-              <BackUp backup_dist="0.25" backup_speed="0.05" time_allowance="10.0"/>
+              <BackUp backup_dist="0.20" backup_speed="0.05"
+                  time_allowance="10.0"/>
               <NavigateToPose goal="{approach_alternate}"/>
               <DriveOnHeading dist_to_travel="0.10" speed="0.05"
                   time_allowance="10.0" disable_collision_checks="true"/>
@@ -38,7 +39,8 @@
             </Sequence>
           </Fallback>
           <Grab enable="false" service_name="/vacuum/front"/>
-          <BackUp backup_dist="0.20" backup_speed="0.05" time_allowance="10.0"/>
+          <BackUp backup_dist="0.15" backup_speed="0.05"
+              time_allowance="10.0"/>
         </Sequence>
         </RetryUntilSuccessful>
       </Sequence>
