@@ -43,10 +43,10 @@
             <visualize>true</visualize>
             <always_on>true</always_on>
             <topic>/mcc/camera/image_raw</topic>
-            <update_rate>30</update_rate>
+            <update_rate>5</update_rate>
             <camera>
                 <camera_info_topic>mcc/camera/camera_info</camera_info_topic>
-                <horizontal_fov>1.6</horizontal_fov>
+                <horizontal_fov>1.8</horizontal_fov>
                 <image>
                     <format>R8G8B8</format>
                     <width>1920</width>
