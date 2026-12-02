@@ -21,11 +21,17 @@
           <ClearEntireCostmap service_name="/global_costmap/clear_entirely_global_costmap"/>
           <ClearEntireCostmap service_name="/local_costmap/clear_entirely_local_costmap"/>
 
-          <SelectDrop drop="{drop}"
+          <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
               drop_locations="{drop_locations}"
               drop_frame="table"
               drop_clearance="0.25"/>
-          <NavigateToPose goal="{drop}"/>
+          <Fallback name="DropNavigation">
+            <NavigateToPose goal="{drop}"/>
+            <Sequence>
+              <Wait wait_duration="5.0"/>
+              <NavigateToPose goal="{drop_alternate}"/>
+            </Sequence>
+          </Fallback>
           <Grab enable="false" service_name="/vacuum/front"/>
           <BackUp backup_dist="0.35" backup_speed="0.05" time_allowance="10.0"/>
         </Sequence>

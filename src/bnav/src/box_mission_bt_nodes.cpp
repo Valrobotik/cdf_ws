@@ -314,6 +314,7 @@ public:
       BT::InputPort<std::string>("map_frame", "map", "navigation frame"),
       BT::InputPort<double>("drop_clearance", 0.25, "occupied-location radius"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_alternate"),
     };
   }
 
@@ -367,9 +368,16 @@ public:
       drop.pose.orientation.z = std::sin(locations[i].yaw / 2.0);
       drop.pose.orientation.w = std::cos(locations[i].yaw / 2.0);
 
+      const double alternate_yaw = locations[i].yaw + M_PI;
+      geometry_msgs::msg::PoseStamped drop_alternate = drop;
+      drop_alternate.pose.orientation.z = std::sin(alternate_yaw / 2.0);
+      drop_alternate.pose.orientation.w = std::cos(alternate_yaw / 2.0);
+
       geometry_msgs::msg::PoseStamped drop_map;
+      geometry_msgs::msg::PoseStamped drop_alternate_map;
       try {
         drop_map = tf_buffer_->transform(drop, map_frame);
+        drop_alternate_map = tf_buffer_->transform(drop_alternate, map_frame);
       } catch (const tf2::TransformException &) {
         continue;
       }
@@ -390,9 +398,13 @@ public:
 
       used_.push_back(i);
       setOutput("drop", drop_map);
+      setOutput("drop_alternate", drop_alternate_map);
       RCLCPP_INFO(
-        node_->get_logger(), "Selected drop location %zu at %.3f, %.3f",
-        i, drop_map.pose.position.x, drop_map.pose.position.y);
+        node_->get_logger(),
+        "Selected drop location %zu at %.3f, %.3f; primary yaw %.2f, alternate yaw %.2f",
+        i, drop_map.pose.position.x, drop_map.pose.position.y,
+        tf2::getYaw(drop_map.pose.orientation),
+        tf2::getYaw(drop_alternate_map.pose.orientation));
       return BT::NodeStatus::SUCCESS;
     }
 
