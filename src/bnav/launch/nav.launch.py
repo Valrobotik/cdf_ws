@@ -15,12 +15,15 @@ def generate_launch_description():
     use_rviz = LaunchConfiguration('rviz')
     mission = LaunchConfiguration('mission')
     drop_locations = LaunchConfiguration('drop_locations')
+    keepout_mask = LaunchConfiguration('keepout_mask')
 
     nav2_bringup_share = FindPackageShare('nav2_bringup')
     default_params_file = PathJoinSubstitution(
         [FindPackageShare('bnav'), 'config', 'nav2_params.yaml'])
     default_map_file = PathJoinSubstitution(
         [FindPackageShare('bnav'), 'maps', 'map.yaml'])
+    default_keepout_mask_file = PathJoinSubstitution(
+        [FindPackageShare('bnav'), 'maps', 'keepout_mask.yaml'])
 
     navigation_core_launch_path = PathJoinSubstitution(
         [FindPackageShare('bnav'), 'launch', 'navigation_core.launch.py'])
@@ -37,6 +40,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'map', default_value=default_map_file,
             description='Full path to the static map yaml file'),
+        DeclareLaunchArgument(
+            'keepout_mask', default_value=default_keepout_mask_file,
+            description='Full path to the keepout mask yaml file'),
         DeclareLaunchArgument(
             'autostart', default_value='true',
             description='Automatically bring nodes to the active state'),
@@ -61,6 +67,7 @@ def generate_launch_description():
                 'sim': sim,
                 'params_file': params_file,
                 'map': map_yaml_file,
+                'keepout_mask': keepout_mask,
                 'autostart': autostart,
             }.items(),
         ),

@@ -10,11 +10,14 @@ def generate_launch_description():
     params_file = LaunchConfiguration('params_file')
     map_yaml_file = LaunchConfiguration('map')
     autostart = LaunchConfiguration('autostart')
+    keepout_mask_file = LaunchConfiguration('keepout_mask')
 
     default_params_file = PathJoinSubstitution(
         [FindPackageShare('bnav'), 'config', 'nav2_params.yaml'])
     default_map_file = PathJoinSubstitution(
         [FindPackageShare('bnav'), 'maps', 'map.yaml'])
+    default_keepout_mask_file = PathJoinSubstitution(
+        [FindPackageShare('bnav'), 'maps', 'keepout_mask.yaml'])
 
     remappings = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
 
@@ -30,6 +33,8 @@ def generate_launch_description():
 
     lifecycle_nodes = [
         'map_server',
+        'keepout_filter_mask_server',
+        'keepout_costmap_filter_info_server',
         'controller_server',
         'smoother_server',
         'planner_server',
@@ -51,6 +56,9 @@ def generate_launch_description():
             'map', default_value=default_map_file,
             description='Full path to the static map yaml file'),
         DeclareLaunchArgument(
+            'keepout_mask', default_value=default_keepout_mask_file,
+            description='Full path to the keepout mask yaml file'),
+        DeclareLaunchArgument(
             'autostart', default_value='true',
             description='Automatically bring nodes to the active state'),
 
@@ -65,6 +73,20 @@ def generate_launch_description():
             ],
             remappings=remappings,
         ),
+        Node(
+            package='nav2_map_server',
+            executable='map_server',
+            name='keepout_filter_mask_server',
+            output='screen',
+            parameters=[
+                params_file,
+                {'yaml_filename': keepout_mask_file, 'use_sim_time': sim},
+            ],
+            remappings=remappings,
+        ),
+        nav_node(
+            'nav2_map_server', 'costmap_filter_info_server',
+            'keepout_costmap_filter_info_server'),
         nav_node(
             'nav2_controller', 'controller_server', 'controller_server',
             [('cmd_vel', 'cmd_vel_nav')]),
