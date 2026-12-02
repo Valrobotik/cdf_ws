@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
     <xacro:property name="invert_left_side"  value="false" />
-    <xacro:property name="invert_right_side" value="false" />
+    <xacro:property name="invert_right_side" value="true" />
 
     <xacro:macro name="stepper_wheel_iface" params="name node_id invert">
         <joint name="${name}_wheel_joint">
