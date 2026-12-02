@@ -7,6 +7,8 @@
           <Grab enable="false" service_name="/vacuum/front"/>
 
           <SelectBox approach="{approach}" touch="{touch}"
+              approach_alternate="{approach_alternate}"
+              touch_alternate="{touch_alternate}"
               approach_offset="0.225"
               pre_grasp_distance="0.10"
               box_long_axis="x"
@@ -14,10 +16,20 @@
               drop_frame="table"
               drop_clearance="0.25"/>
 
-          <NavigateToPose goal="{approach}"/>
-          <DriveOnHeading dist_to_travel="0.10" speed="0.05"
-              time_allowance="10.0" disable_collision_checks="true"/>
-          <Grab enable="true" service_name="/vacuum/front"/>
+          <Fallback name="BoxApproach">
+            <Sequence>
+              <NavigateToPose goal="{approach}"/>
+              <DriveOnHeading dist_to_travel="0.10" speed="0.05"
+                  time_allowance="10.0" disable_collision_checks="true"/>
+              <Grab enable="true" service_name="/vacuum/front"/>
+            </Sequence>
+            <Sequence>
+              <NavigateToPose goal="{approach_alternate}"/>
+              <DriveOnHeading dist_to_travel="0.10" speed="0.05"
+                  time_allowance="10.0" disable_collision_checks="true"/>
+              <Grab enable="true" service_name="/vacuum/front"/>
+            </Sequence>
+          </Fallback>
           <ClearEntireCostmap service_name="/global_costmap/clear_entirely_global_costmap"/>
           <ClearEntireCostmap service_name="/local_costmap/clear_entirely_local_costmap"/>
 

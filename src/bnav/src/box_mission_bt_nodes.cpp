@@ -102,6 +102,8 @@ public:
       BT::InputPort<double>("drop_clearance", 0.25, "deposit exclusion radius"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach_alternate"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch_alternate"),
     };
   }
 
@@ -234,29 +236,43 @@ public:
         ny = -ny;
       }
 
-      geometry_msgs::msg::PoseStamped touch;
-      touch.header = box_map.header;
-      touch.pose.position.x = box_map.pose.position.x + offset * nx;
-      touch.pose.position.y = box_map.pose.position.y + offset * ny;
-      const double yaw = std::atan2(
-        box_map.pose.position.y - touch.pose.position.y,
-        box_map.pose.position.x - touch.pose.position.x);
-      touch.pose.orientation.z = std::sin(yaw / 2.0);
-      touch.pose.orientation.w = std::cos(yaw / 2.0);
+      const auto make_touch = [&](double nx_side, double ny_side) {
+          geometry_msgs::msg::PoseStamped touch;
+          touch.header = box_map.header;
+          touch.pose.position.x = box_map.pose.position.x + offset * nx_side;
+          touch.pose.position.y = box_map.pose.position.y + offset * ny_side;
+          const double yaw = std::atan2(
+            box_map.pose.position.y - touch.pose.position.y,
+            box_map.pose.position.x - touch.pose.position.x);
+          touch.pose.orientation.z = std::sin(yaw / 2.0);
+          touch.pose.orientation.w = std::cos(yaw / 2.0);
+          return touch;
+        };
+      const auto make_approach = [&](const geometry_msgs::msg::PoseStamped & touch,
+          double nx_side, double ny_side) {
+          geometry_msgs::msg::PoseStamped approach = touch;
+          approach.pose.position.x += pre_distance * nx_side;
+          approach.pose.position.y += pre_distance * ny_side;
+          return approach;
+        };
 
-      geometry_msgs::msg::PoseStamped approach = touch;
-      approach.pose.position.x += pre_distance * nx;
-      approach.pose.position.y += pre_distance * ny;
+      const auto touch = make_touch(nx, ny);
+      const auto approach = make_approach(touch, nx, ny);
+      const auto touch_alternate = make_touch(-nx, -ny);
+      const auto approach_alternate = make_approach(touch_alternate, -nx, -ny);
 
       attempted_.emplace_back(box_map.pose.position.x, box_map.pose.position.y);
       RCLCPP_INFO(
         node_->get_logger(),
-        "Selected box at %.3f, %.3f; pre-grasp %.3f, %.3f; touch %.3f, %.3f",
+        "Selected box at %.3f, %.3f; primary pre-grasp %.3f, %.3f; "
+        "alternate pre-grasp %.3f, %.3f",
         box_map.pose.position.x, box_map.pose.position.y,
         approach.pose.position.x, approach.pose.position.y,
-        touch.pose.position.x, touch.pose.position.y);
+        approach_alternate.pose.position.x, approach_alternate.pose.position.y);
       setOutput("approach", approach);
       setOutput("touch", touch);
+      setOutput("approach_alternate", approach_alternate);
+      setOutput("touch_alternate", touch_alternate);
       return BT::NodeStatus::SUCCESS;
     }
 
