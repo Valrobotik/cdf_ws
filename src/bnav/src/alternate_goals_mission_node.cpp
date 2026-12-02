@@ -34,7 +34,7 @@ public:
     repeat_(node_->declare_parameter<bool>("repeat", true)),
     drop_locations_(node_->declare_parameter<std::string>(
       "drop_locations",
-      "0.25,0.5,0;0.25,1.5,0;2.75,0.5,0;2.75,1.5,0"))
+      "0.25,0.4,0;0.7,0.55,0.785398;0.85,1.0,1.570796;0.25,1.6,0;0.7,1.45,-0.785398"))
   {
     engine_ = std::make_unique<nav2_behavior_tree::BehaviorTreeEngine>(plugin_libs_, node_);
 

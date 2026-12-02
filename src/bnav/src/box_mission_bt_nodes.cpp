@@ -94,6 +94,7 @@ public:
       BT::InputPort<std::string>("table_frame", "table", "table frame"),
       BT::InputPort<double>("table_center_x", 1.5, "table centre x"),
       BT::InputPort<double>("table_center_y", 1.0, "table centre y"),
+      BT::InputPort<double>("drop_robot_offset", 0.215, "box centre -> robot base distance"),
       BT::InputPort<double>("attempt_tolerance", 0.08, "same-box tolerance"),
       BT::InputPort<std::string>("box_long_axis", "x", "box long axis in tag frame"),
       BT::InputPort<std::string>("drop_locations", "", "deposit locations: x,y,yaw;..."),
@@ -313,6 +314,9 @@ public:
       BT::InputPort<std::string>("drop_frame", "table", "deposit frame"),
       BT::InputPort<std::string>("map_frame", "map", "navigation frame"),
       BT::InputPort<double>("drop_clearance", 0.25, "occupied-location radius"),
+      BT::InputPort<double>("table_center_x", 1.5, "table centre x"),
+      BT::InputPort<double>("table_center_y", 1.0, "table centre y"),
+      BT::InputPort<double>("drop_robot_offset", 0.215, "box centre -> robot base distance"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_alternate"),
     };
@@ -321,11 +325,14 @@ public:
   BT::NodeStatus tick() override
   {
     std::string spec, drop_frame, map_frame;
-    double clearance;
+    double clearance, center_x, center_y, robot_offset;
     getInput("drop_locations", spec);
     getInput("drop_frame", drop_frame);
     getInput("map_frame", map_frame);
     getInput("drop_clearance", clearance);
+    getInput("table_center_x", center_x);
+    getInput("table_center_y", center_y);
+    getInput("drop_robot_offset", robot_offset);
 
     const auto locations = parse_drop_locations(spec);
     if (locations.empty()) {
@@ -361,17 +368,33 @@ public:
         continue;
       }
 
-      geometry_msgs::msg::PoseStamped drop;
-      drop.header.frame_id = drop_frame;
-      drop.pose.position.x = locations[i].x;
-      drop.pose.position.y = locations[i].y;
-      drop.pose.orientation.z = std::sin(locations[i].yaw / 2.0);
-      drop.pose.orientation.w = std::cos(locations[i].yaw / 2.0);
+      // The list contains box centres. The robot base must stand one
+      // gripper/box offset behind the box along the robot heading. The box
+      // long side is perpendicular to that heading, i.e. the listed yaw is
+      // the approach direction and the box itself is rotated by +90 degrees.
+      // The listed angle is the box wall direction; the robot/box drop
+      // heading is rotated +90 degrees from it.
+      double yaw = locations[i].yaw + M_PI / 2.0;
+      const double dx = locations[i].x - center_x;
+      const double dy = locations[i].y - center_y;
+      const double heading_to_outside =
+        std::cos(yaw) * dx + std::sin(yaw) * dy;
+      if (heading_to_outside < 0.0) {
+        yaw += M_PI;
+      }
 
-      const double alternate_yaw = locations[i].yaw + M_PI;
-      geometry_msgs::msg::PoseStamped drop_alternate = drop;
-      drop_alternate.pose.orientation.z = std::sin(alternate_yaw / 2.0);
-      drop_alternate.pose.orientation.w = std::cos(alternate_yaw / 2.0);
+      const auto robot_pose_for = [&](double heading) {
+          geometry_msgs::msg::PoseStamped pose;
+          pose.header.frame_id = drop_frame;
+          pose.pose.position.x = locations[i].x - robot_offset * std::cos(heading);
+          pose.pose.position.y = locations[i].y - robot_offset * std::sin(heading);
+          pose.pose.orientation.z = std::sin(heading / 2.0);
+          pose.pose.orientation.w = std::cos(heading / 2.0);
+          return pose;
+        };
+
+      geometry_msgs::msg::PoseStamped drop = robot_pose_for(yaw);
+      geometry_msgs::msg::PoseStamped drop_alternate = robot_pose_for(yaw + M_PI);
 
       geometry_msgs::msg::PoseStamped drop_map;
       geometry_msgs::msg::PoseStamped drop_alternate_map;
@@ -401,8 +424,10 @@ public:
       setOutput("drop_alternate", drop_alternate_map);
       RCLCPP_INFO(
         node_->get_logger(),
-        "Selected drop location %zu at %.3f, %.3f; primary yaw %.2f, alternate yaw %.2f",
-        i, drop_map.pose.position.x, drop_map.pose.position.y,
+        "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
+        "primary yaw %.2f, alternate yaw %.2f",
+        i, locations[i].x, locations[i].y,
+        drop_map.pose.position.x, drop_map.pose.position.y,
         tf2::getYaw(drop_map.pose.orientation),
         tf2::getYaw(drop_alternate_map.pose.orientation));
       return BT::NodeStatus::SUCCESS;

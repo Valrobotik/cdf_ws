@@ -24,7 +24,10 @@
           <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
               drop_locations="{drop_locations}"
               drop_frame="table"
-              drop_clearance="0.25"/>
+              drop_clearance="0.25"
+              table_center_x="1.5"
+              table_center_y="1.0"
+              drop_robot_offset="0.215"/>
           <Fallback name="DropNavigation">
             <NavigateToPose goal="{drop}"/>
             <Sequence>
@@ -33,7 +36,7 @@
             </Sequence>
           </Fallback>
           <Grab enable="false" service_name="/vacuum/front"/>
-          <BackUp backup_dist="0.35" backup_speed="0.05" time_allowance="10.0"/>
+          <BackUp backup_dist="0.20" backup_speed="0.05" time_allowance="10.0"/>
         </Sequence>
         </RetryUntilSuccessful>
       </Sequence>
