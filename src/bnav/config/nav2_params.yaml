@@ -23,8 +23,8 @@ controller_server:
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.05
-      yaw_goal_tolerance: 0.1
+      xy_goal_tolerance: 0.03
+      yaw_goal_tolerance: 0.03
 
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
@@ -252,7 +252,7 @@ global_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 2.0
+        cost_scaling_factor: 10.0
         inflation_radius: 0.20
 
 keepout_filter_mask_server:
@@ -299,7 +299,7 @@ local_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 2.0
+        cost_scaling_factor: 10.0
         inflation_radius: 0.20
 
       # Add "obstacle_layer" to plugin
