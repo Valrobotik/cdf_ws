@@ -404,6 +404,32 @@ class ArucoNode(rclpy.node.Node):
 
         self.tf_broadcaster.sendTransform([msg, table])
 
+    def _box_pose_from_marker(self, T, pose):
+        """Convert one marker pose to a box Pose, or None if it is not usable."""
+        p, q = pose.position, pose.orientation
+        r_cam_tag = quat_to_matrix([q.x, q.y, q.z, q.w])
+        res = box_pose_in_map(
+            T, [p.x, p.y, p.z], r_cam_tag, self.box_tag_to_center,
+            self.box_long_axis, min_normal_z=self.box_tag_min_normal_z)
+        if res is None:
+            return None
+        x, y, z, yaw = res
+        box = Pose()
+        box.position.x, box.position.y, box.position.z = x, y, z
+        box.orientation.z = math.sin(yaw / 2.0)
+        box.orientation.w = math.cos(yaw / 2.0)
+        return box
+
+    def _merge_duplicate_boxes(self, poses):
+        """Collapse tags/boxes that project to the same x/y."""
+        merged = []
+        for box in poses:
+            if all(math.hypot(box.position.x - other.position.x,
+                              box.position.y - other.position.y)
+                   >= self.box_cluster_distance for other in merged):
+                merged.append(box)
+        return merged
+
     def _publish_boxes(self, markers):
         """
         Publish the centre and yaw of every detected box in the map frame
@@ -417,15 +443,13 @@ class ArucoNode(rclpy.node.Node):
         boxes = PoseArray()
         boxes.header.frame_id = self.map_frame
         boxes.header.stamp = markers.header.stamp
+        poses = []
         for marker_id, pose in zip(markers.marker_ids, markers.poses):
             if int(marker_id) not in self.box_ids:
                 continue
-            p, q = pose.position, pose.orientation
-            res = box_pose_in_map(T, [p.x, p.y, p.z], quat_to_matrix([q.x, q.y, q.z, q.w]),
-                                  self.box_tag_to_center,
-                                  self.box_long_axis,
-                                  min_normal_z=self.box_tag_min_normal_z)
-            if res is None:
+            box = self._box_pose_from_marker(T, pose)
+            if box is None:
+                q = pose.orientation
                 r_tag = T[:3, :3] @ quat_to_matrix([q.x, q.y, q.z, q.w])
                 n = r_tag[:, 2]
                 axes = [r_tag[:, 0], r_tag[:, 1]]
@@ -436,17 +460,8 @@ class ArucoNode(rclpy.node.Node):
                     f"({axes[1][0]:.2f},{axes[1][1]:.2f},{axes[1][2]:.2f})",
                     throttle_duration_sec=1.0)
                 continue
-            x, y, z, yaw = res
-            box = Pose()
-            box.position.x, box.position.y, box.position.z = x, y, z
-            box.orientation.z = math.sin(yaw / 2.0)
-            box.orientation.w = math.cos(yaw / 2.0)
-            # Multiple side tags of the same box, and the tags of all boxes
-            # in one stack, project to (almost) the same x/y. Keep one pose.
-            if any(math.hypot(x - b.position.x, y - b.position.y)
-                   < self.box_cluster_distance for b in boxes.poses):
-                continue
-            boxes.poses.append(box)
+            poses.append(box)
+        boxes.poses = self._merge_duplicate_boxes(poses)
         self.boxes_pub.publish(boxes)
 
     def _robot_tag_transform(self):
@@ -831,10 +846,10 @@ class ArucoNode(rclpy.node.Node):
                 type=ParameterType.PARAMETER_INTEGER_ARRAY,
                 description="Ids of the tags stuck on the boxes."))
         self.declare_parameter(
-            name="box_tag_to_center", value=0.055,
+            name="box_tag_to_center", value=0.16,
             descriptor=ParameterDescriptor(
                 type=ParameterType.PARAMETER_DOUBLE,
-                description="Distance from a box tag to the box centre, along the tag normal [m]."))
+                description="Distance from a box tag to the box centre along the tag normal; z-only for horizontal tags [m]."))
         self.declare_parameter(
             name="box_tag_min_normal_z", value=0.8,
             descriptor=ParameterDescriptor(

@@ -180,7 +180,9 @@ def box_pose_in_map(t_map_optical, p_cam, r_cam_tag, tag_to_center,
     t_map_optical: 4x4 pose of the camera optical frame in the map
     p_cam:         tag position in the optical frame
     r_cam_tag:     3x3 tag orientation in the optical frame (z = out of tag)
-    tag_to_center: tag plane to box centre along the tag normal
+    tag_to_center: tag plane to box centre along the tag normal. For a
+                   horizontal top tag this is vertical, so it only changes z;
+                   the box x/y comes directly from the tag x/y.
     long_axis_index: in-plane tag axis (0 = x, 1 = y) parallel to the box long side
     min_horizontal: minimum horizontal projection of the box long axis
     min_normal_z: minimum |normal_z| for a horizontal top-face tag
@@ -200,15 +202,10 @@ def box_pose_in_map(t_map_optical, p_cam, r_cam_tag, tag_to_center,
 
     centre = tag_map - tag_to_center * n
 
-    # Which in-plane tag axis is the long side depends on which face of the
-    # box is visible. Use the configured axis when it is horizontal, otherwise
-    # use the other axis. A vertical-only tag is not a side face of a lying box.
-    axes = [r_tag[:, 0], r_tag[:, 1]]
-    candidates = [i for i, axis in enumerate(axes)
-                  if math.hypot(axis[0], axis[1]) >= min_horizontal]
-    if not candidates:
+    # Only horizontal tags reach this point, so both in-plane axes are
+    # horizontal. The configured axis identifies the box's long side.
+    axis = r_tag[:, long_axis_index]
+    if math.hypot(axis[0], axis[1]) < min_horizontal:
         return None
-    axis_index = long_axis_index if long_axis_index in candidates else candidates[0]
-    axis = axes[axis_index]
     return (float(centre[0]), float(centre[1]), float(centre[2]),
             float(math.atan2(axis[1], axis[0])))

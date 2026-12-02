@@ -157,3 +157,64 @@ def find_held_box_indices(boxes, robot_x, robot_y, robot_yaw,
     held = boxes[best_index]
     return [i for i, b in enumerate(boxes)
             if math.hypot(b["x"] - held["x"], b["y"] - held["y"]) <= stack_radius]
+
+
+class HeldBoxFilter:
+    """
+    Removes the carried box stack from the obstacle list while the vacuum is
+    attached. The filter remembers the held stack's robot-relative position so
+    a short ArUco miss does not briefly republish it as an obstacle.
+    """
+
+    def __init__(self, forward_min=0.08, forward_max=0.42,
+                 lateral_max=0.12, expected_forward=0.215,
+                 stack_radius=0.04):
+        self.forward_min = forward_min
+        self.forward_max = forward_max
+        self.lateral_max = lateral_max
+        self.expected_forward = expected_forward
+        self.stack_radius = stack_radius
+        self.relative_pose = None
+
+    def reset(self):
+        self.relative_pose = None
+
+    def apply(self, boxes, robot_x, robot_y, robot_yaw, attached):
+        """
+        Return (visible_boxes, held_indices).
+
+        When not attached, the input list is returned unchanged and the
+        remembered relative pose is cleared.
+        """
+        if not attached:
+            self.reset()
+            return boxes, []
+
+        held_indices = find_held_box_indices(
+            boxes, robot_x, robot_y, robot_yaw,
+            forward_min=self.forward_min,
+            forward_max=self.forward_max,
+            lateral_max=self.lateral_max,
+            expected_forward=self.expected_forward,
+            stack_radius=self.stack_radius)
+
+        if held_indices:
+            b = boxes[held_indices[0]]
+            dx = b["x"] - robot_x
+            dy = b["y"] - robot_y
+            c, s = math.cos(robot_yaw), math.sin(robot_yaw)
+            self.relative_pose = (c * dx + s * dy, -s * dx + c * dy)
+        elif self.relative_pose is not None:
+            forward, lateral = self.relative_pose
+            c, s = math.cos(robot_yaw), math.sin(robot_yaw)
+            px = robot_x + c * forward - s * lateral
+            py = robot_y + s * forward + c * lateral
+            held_indices = [
+                i for i, b in enumerate(boxes)
+                if math.hypot(b["x"] - px, b["y"] - py) <= self.stack_radius]
+
+        if not held_indices:
+            return boxes, []
+
+        held_set = set(held_indices)
+        return [b for i, b in enumerate(boxes) if i not in held_set], held_indices

@@ -37,7 +37,7 @@
         # Boxes: centre and yaw of every box tag, in map_frame, published on boxes_topic
         boxes_topic: /aruco/boxes
         box_marker_ids: [13]
-        box_tag_to_center: 0.055 # Tag plane -> box centre, along the tag normal [m]
+        box_tag_to_center: 0.16 # Tag plane -> box centre along the normal; for horizontal tags this is z-only [m]
         box_tag_min_normal_z: 0.8 # Only horizontal tags (normal vertical), ignore vertical side tags
         box_cluster_distance: 0.08 # Merge tag poses of the same box/stack [m]
         box_tag_long_axis: x # In-plane tag axis (x or y) parallel to the long side of the box

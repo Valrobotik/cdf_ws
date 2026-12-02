@@ -19,14 +19,21 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseArray, PoseWithCovarianceStamped
 from rclpy.time import Time
-from tf2_ros import Buffer, TransformListener
+from tf2_ros import Buffer, TransformException, TransformListener
 from std_msgs.msg import Bool
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
 
-from bnav.box_map import BoxTracker, find_held_box_indices, rasterize_boxes
+from bnav.box_map import BoxTracker, HeldBoxFilter, rasterize_boxes
+
+
+def quaternion_to_yaw(q):
+    """Yaw from a geometry_msgs Quaternion."""
+    return math.atan2(
+        2.0 * (q.w * q.z + q.x * q.y),
+        1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
 class BoxObstaclesNode(Node):
@@ -63,7 +70,12 @@ class BoxObstaclesNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.attached = False
-        self.held_relative = None
+        self.held_filter = HeldBoxFilter(
+            forward_min=self.held_forward_min,
+            forward_max=self.held_forward_max,
+            lateral_max=self.held_lateral_max,
+            expected_forward=self.held_expected_forward,
+            stack_radius=self.held_stack_radius)
         self.base_map = None
         self.last_grid = None
         self.last_publish = 0.0
@@ -99,16 +111,13 @@ class BoxObstaclesNode(Node):
 
     def on_robot_pose(self, msg):
         self.robot_pose = msg.pose.pose.position
-        q = msg.pose.pose.orientation
-        self.robot_yaw = math.atan2(
-            2.0 * (q.w * q.z + q.x * q.y),
-            1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.robot_yaw = quaternion_to_yaw(msg.pose.pose.orientation)
         self.robot_pose_stamp = self.now_s()
 
     def on_attached(self, msg):
         self.attached = msg.data
         if not self.attached:
-            self.held_relative = None
+            self.held_filter.reset()
 
     def on_timer(self):
         self.tracker.expire(self.now_s(), self.no_message_timeout)
@@ -122,52 +131,24 @@ class BoxObstaclesNode(Node):
                 tf = self.tf_buffer.lookup_transform(
                     self.base_map.header.frame_id, self.robot_base_frame, Time())
                 self.robot_pose = tf.transform.translation
-                q = tf.transform.rotation
-                self.robot_yaw = math.atan2(
-                    2.0 * (q.w * q.z + q.x * q.y),
-                    1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+                self.robot_yaw = quaternion_to_yaw(tf.transform.rotation)
                 self.robot_pose_stamp = self.now_s()
-            except Exception:
-                pass
+            except TransformException as exc:
+                self.get_logger().warning(
+                    f"map -> {self.robot_base_frame} unavailable: {exc}",
+                    throttle_duration_sec=5.0)
 
-        # When the vacuum is holding a box, remove exactly that box from the
-        # obstacle map. It is identified geometrically in the robot base
-        # frame; every other box remains an obstacle.
+        # Remove the carried stack while keeping every other box as an
+        # obstacle. The filter also latches its robot-relative position so a
+        # brief ArUco miss does not republish the box.
         if (self.attached and self.robot_pose is not None and
                 self.now_s() - self.robot_pose_stamp < self.robot_pose_timeout):
-            held_indices = find_held_box_indices(
-                boxes, self.robot_pose.x, self.robot_pose.y, self.robot_yaw,
-                forward_min=self.held_forward_min,
-                forward_max=self.held_forward_max,
-                lateral_max=self.held_lateral_max,
-                expected_forward=self.held_expected_forward,
-                stack_radius=self.held_stack_radius)
-            if held_indices:
-                b = boxes[held_indices[0]]
-                dx = b["x"] - self.robot_pose.x
-                dy = b["y"] - self.robot_pose.y
-                self.held_relative = (
-                    math.cos(self.robot_yaw) * dx + math.sin(self.robot_yaw) * dy,
-                    -math.sin(self.robot_yaw) * dx + math.cos(self.robot_yaw) * dy)
-            elif self.held_relative is not None:
-                # ArUco momentarily missed the carried stack. Predict where it
-                # should be from the last known robot-relative position and
-                # keep it out of the map instead of republishing it.
-                forward, lateral = self.held_relative
-                px = (self.robot_pose.x + math.cos(self.robot_yaw) * forward
-                      - math.sin(self.robot_yaw) * lateral)
-                py = (self.robot_pose.y + math.sin(self.robot_yaw) * forward
-                      + math.cos(self.robot_yaw) * lateral)
-                held_indices = [
-                    i for i, b in enumerate(boxes)
-                    if math.hypot(b["x"] - px, b["y"] - py) <= self.held_stack_radius]
-
+            boxes, held_indices = self.held_filter.apply(
+                boxes, self.robot_pose.x, self.robot_pose.y, self.robot_yaw, self.attached)
             if held_indices:
                 self.get_logger().info(
                     f"Excluding {len(held_indices)} carried box(es) from /box_map",
                     throttle_duration_sec=1.0)
-                held_set = set(held_indices)
-                boxes = [b for i, b in enumerate(boxes) if i not in held_set]
             else:
                 self.get_logger().warning(
                     "Vacuum attached but no box found in the gripper zone",
