@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <cmath>
 #include <condition_variable>
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -24,6 +26,34 @@
 
 namespace
 {
+
+struct DropLocation
+{
+  double x;
+  double y;
+  double yaw;
+};
+
+std::vector<DropLocation> parse_drop_locations(const std::string & spec)
+{
+  std::vector<DropLocation> locations;
+  std::stringstream entries(spec);
+  std::string entry;
+  while (std::getline(entries, entry, ';')) {
+    std::stringstream fields(entry);
+    std::string sx, sy, syaw;
+    if (!std::getline(fields, sx, ',') || !std::getline(fields, sy, ',')) {
+      continue;
+    }
+    std::getline(fields, syaw, ',');
+    try {
+      locations.push_back({std::stod(sx), std::stod(sy), syaw.empty() ? 0.0 : std::stod(syaw)});
+    } catch (const std::exception &) {
+      // Ignore malformed list entries.
+    }
+  }
+  return locations;
+}
 
 class SelectBox : public BT::SyncActionNode
 {
@@ -66,6 +96,9 @@ public:
       BT::InputPort<double>("table_center_y", 1.0, "table centre y"),
       BT::InputPort<double>("attempt_tolerance", 0.08, "same-box tolerance"),
       BT::InputPort<std::string>("box_long_axis", "x", "box long axis in tag frame"),
+      BT::InputPort<std::string>("drop_locations", "", "deposit locations: x,y,yaw;..."),
+      BT::InputPort<std::string>("drop_frame", "table", "deposit frame"),
+      BT::InputPort<double>("drop_clearance", 0.25, "deposit exclusion radius"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch"),
     };
@@ -87,8 +120,8 @@ public:
       return BT::NodeStatus::FAILURE;
     }
 
-    double offset, pre_distance, cx, cy, tolerance;
-    std::string map_frame, table_frame, long_axis;
+    double offset, pre_distance, cx, cy, tolerance, drop_clearance;
+    std::string map_frame, table_frame, long_axis, drop_spec, drop_frame;
     getInput("approach_offset", offset);
     getInput("pre_grasp_distance", pre_distance);
     getInput("map_frame", map_frame);
@@ -97,6 +130,9 @@ public:
     getInput("table_center_y", cy);
     getInput("attempt_tolerance", tolerance);
     getInput("box_long_axis", long_axis);
+    getInput("drop_locations", drop_spec);
+    getInput("drop_frame", drop_frame);
+    getInput("drop_clearance", drop_clearance);
 
     geometry_msgs::msg::PoseStamped center_table;
     center_table.header.frame_id = table_frame;
@@ -122,6 +158,22 @@ public:
       return BT::NodeStatus::FAILURE;
     }
 
+    std::vector<std::pair<double, double>> drop_points_map;
+    for (const auto & drop : parse_drop_locations(drop_spec)) {
+      geometry_msgs::msg::PoseStamped drop_table;
+      drop_table.header.frame_id = drop_frame;
+      drop_table.pose.position.x = drop.x;
+      drop_table.pose.position.y = drop.y;
+      drop_table.pose.orientation.w = 1.0;
+      try {
+        const auto drop_map = tf_buffer_->transform(drop_table, map_frame);
+        drop_points_map.emplace_back(
+          drop_map.pose.position.x, drop_map.pose.position.y);
+      } catch (const tf2::TransformException &) {
+        // A missing deposit frame must not prevent grasping.
+      }
+    }
+
     const std::string source_frame =
       boxes.header.frame_id.empty() ? map_frame : boxes.header.frame_id;
 
@@ -135,6 +187,19 @@ public:
         } catch (const tf2::TransformException &) {
           continue;
         }
+      }
+
+      bool at_deposit = false;
+      for (const auto & p : drop_points_map) {
+        if (std::hypot(box_map.pose.position.x - p.first,
+            box_map.pose.position.y - p.second) < drop_clearance)
+        {
+          at_deposit = true;
+          break;
+        }
+      }
+      if (at_deposit) {
+        continue;
       }
 
       bool attempted = false;
@@ -216,37 +281,136 @@ class SelectDrop : public BT::SyncActionNode
 {
 public:
   SelectDrop(const std::string & name, const BT::NodeConfiguration & conf)
-  : BT::SyncActionNode(name, conf) {}
+  : BT::SyncActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    sub_node_ = rclcpp::Node::make_shared("drop_selector");
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(sub_node_->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+    boxes_sub_ = sub_node_->create_subscription<geometry_msgs::msg::PoseArray>(
+      "/aruco/boxes", rclcpp::QoS(10),
+      [this](const geometry_msgs::msg::PoseArray::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        boxes_ = *msg;
+      });
+    sub_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    sub_executor_->add_node(sub_node_);
+    sub_thread_ = std::thread([this]() {sub_executor_->spin();});
+  }
+
+  ~SelectDrop() override
+  {
+    sub_executor_->cancel();
+    if (sub_thread_.joinable()) {
+      sub_thread_.join();
+    }
+  }
 
   static BT::PortsList providedPorts()
   {
     return {
-      BT::InputPort<double>("drop_x", 1.5, "deposit x"),
-      BT::InputPort<double>("drop_y", 1.0, "deposit y"),
-      BT::InputPort<double>("drop_yaw", 0.0, "deposit yaw"),
+      BT::InputPort<std::string>("drop_locations", "", "deposit locations: x,y,yaw;..."),
       BT::InputPort<std::string>("drop_frame", "table", "deposit frame"),
+      BT::InputPort<std::string>("map_frame", "map", "navigation frame"),
+      BT::InputPort<double>("drop_clearance", 0.25, "occupied-location radius"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
     };
   }
 
   BT::NodeStatus tick() override
   {
-    double x, y, yaw;
-    std::string frame;
-    getInput("drop_x", x);
-    getInput("drop_y", y);
-    getInput("drop_yaw", yaw);
-    getInput("drop_frame", frame);
+    std::string spec, drop_frame, map_frame;
+    double clearance;
+    getInput("drop_locations", spec);
+    getInput("drop_frame", drop_frame);
+    getInput("map_frame", map_frame);
+    getInput("drop_clearance", clearance);
 
-    geometry_msgs::msg::PoseStamped drop;
-    drop.header.frame_id = frame;
-    drop.pose.position.x = x;
-    drop.pose.position.y = y;
-    drop.pose.orientation.z = std::sin(yaw / 2.0);
-    drop.pose.orientation.w = std::cos(yaw / 2.0);
-    setOutput("drop", drop);
-    return BT::NodeStatus::SUCCESS;
+    const auto locations = parse_drop_locations(spec);
+    if (locations.empty()) {
+      RCLCPP_WARN(node_->get_logger(), "No drop locations configured");
+      return BT::NodeStatus::FAILURE;
+    }
+
+    geometry_msgs::msg::PoseArray boxes;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      boxes = boxes_;
+    }
+
+    std::vector<geometry_msgs::msg::PoseStamped> boxes_map;
+    const std::string source_frame =
+      boxes.header.frame_id.empty() ? map_frame : boxes.header.frame_id;
+    for (const auto & box : boxes.poses) {
+      geometry_msgs::msg::PoseStamped p;
+      p.header.frame_id = source_frame;
+      p.pose = box;
+      if (source_frame != map_frame) {
+        try {
+          p = tf_buffer_->transform(p, map_frame);
+        } catch (const tf2::TransformException &) {
+          continue;
+        }
+      }
+      boxes_map.push_back(p);
+    }
+
+    for (size_t i = 0; i < locations.size(); ++i) {
+      if (std::find(used_.begin(), used_.end(), i) != used_.end()) {
+        continue;
+      }
+
+      geometry_msgs::msg::PoseStamped drop;
+      drop.header.frame_id = drop_frame;
+      drop.pose.position.x = locations[i].x;
+      drop.pose.position.y = locations[i].y;
+      drop.pose.orientation.z = std::sin(locations[i].yaw / 2.0);
+      drop.pose.orientation.w = std::cos(locations[i].yaw / 2.0);
+
+      geometry_msgs::msg::PoseStamped drop_map;
+      try {
+        drop_map = tf_buffer_->transform(drop, map_frame);
+      } catch (const tf2::TransformException &) {
+        continue;
+      }
+
+      bool occupied = false;
+      for (const auto & box : boxes_map) {
+        if (std::hypot(
+            box.pose.position.x - drop_map.pose.position.x,
+            box.pose.position.y - drop_map.pose.position.y) < clearance)
+        {
+          occupied = true;
+          break;
+        }
+      }
+      if (occupied) {
+        continue;
+      }
+
+      used_.push_back(i);
+      setOutput("drop", drop_map);
+      RCLCPP_INFO(
+        node_->get_logger(), "Selected drop location %zu at %.3f, %.3f",
+        i, drop_map.pose.position.x, drop_map.pose.position.y);
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    RCLCPP_WARN(node_->get_logger(), "All drop locations are occupied");
+    return BT::NodeStatus::FAILURE;
   }
+
+private:
+  nav2::LifecycleNode::SharedPtr node_;
+  rclcpp::Node::SharedPtr sub_node_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+  std::shared_ptr<rclcpp::Subscription<geometry_msgs::msg::PoseArray>> boxes_sub_;
+  std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sub_executor_;
+  std::thread sub_thread_;
+  std::mutex mutex_;
+  geometry_msgs::msg::PoseArray boxes_;
+  std::vector<size_t> used_;
 };
 
 class Grab : public nav2_behavior_tree::BtServiceNode<std_srvs::srv::SetBool>

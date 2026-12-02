@@ -1,14 +1,18 @@
 <root BTCPP_format="4" main_tree_to_execute="BoxMission">
   <BehaviorTree ID="BoxMission">
-    <Sequence>
-      <RetryUntilSuccessful num_attempts="20">
+    <KeepRunningUntilFailure>
+      <Sequence>
+        <RetryUntilSuccessful num_attempts="20">
         <Sequence>
           <Grab enable="false" service_name="/vacuum/front"/>
 
           <SelectBox approach="{approach}" touch="{touch}"
               approach_offset="0.225"
               pre_grasp_distance="0.10"
-              box_long_axis="x"/>
+              box_long_axis="x"
+              drop_locations="{drop_locations}"
+              drop_frame="table"
+              drop_clearance="0.25"/>
 
           <NavigateToPose goal="{approach}"/>
           <DriveOnHeading dist_to_travel="0.10" speed="0.05"
@@ -17,12 +21,16 @@
           <ClearEntireCostmap service_name="/global_costmap/clear_entirely_global_costmap"/>
           <ClearEntireCostmap service_name="/local_costmap/clear_entirely_local_costmap"/>
 
-          <SelectDrop drop="{drop}" drop_x="1.5" drop_y="1.0"
-              drop_yaw="0.0" drop_frame="table"/>
+          <SelectDrop drop="{drop}"
+              drop_locations="{drop_locations}"
+              drop_frame="table"
+              drop_clearance="0.25"/>
           <NavigateToPose goal="{drop}"/>
           <Grab enable="false" service_name="/vacuum/front"/>
+          <BackUp backup_dist="0.35" backup_speed="0.05" time_allowance="10.0"/>
         </Sequence>
-      </RetryUntilSuccessful>
-    </Sequence>
+        </RetryUntilSuccessful>
+      </Sequence>
+    </KeepRunningUntilFailure>
   </BehaviorTree>
 </root>

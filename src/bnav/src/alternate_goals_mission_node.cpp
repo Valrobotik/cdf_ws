@@ -31,7 +31,10 @@ public:
     retry_delay_ms_(node_->declare_parameter<int>("retry_delay_ms", 2000)),
     plugin_libs_(node_->declare_parameter<std::vector<std::string>>(
       "plugin_libs", defaultPluginLibs())),
-    repeat_(node_->declare_parameter<bool>("repeat", true))
+    repeat_(node_->declare_parameter<bool>("repeat", true)),
+    drop_locations_(node_->declare_parameter<std::string>(
+      "drop_locations",
+      "0.25,0.5,0;0.25,1.5,0;2.75,0.5,0;2.75,1.5,0"))
   {
     engine_ = std::make_unique<nav2_behavior_tree::BehaviorTreeEngine>(plugin_libs_, node_);
 
@@ -40,6 +43,7 @@ public:
     blackboard_->set<std::chrono::milliseconds>("server_timeout", 20s);
     blackboard_->set<std::chrono::milliseconds>("bt_loop_duration", 10ms);
     blackboard_->set<std::chrono::milliseconds>("wait_for_service_timeout", 5000ms);
+    blackboard_->set("drop_locations", drop_locations_);
 
     executor_.add_node(node_->get_node_base_interface());
   }
@@ -121,6 +125,7 @@ private:
   int retry_delay_ms_;
   std::vector<std::string> plugin_libs_;
   bool repeat_;
+  std::string drop_locations_;
   std::unique_ptr<nav2_behavior_tree::BehaviorTreeEngine> engine_;
   BT::Blackboard::Ptr blackboard_;
   rclcpp::executors::SingleThreadedExecutor executor_;

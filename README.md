@@ -49,6 +49,7 @@ calibration.
 
 ```bash
 ros2 launch cdf_bringup camera.launch.py
+ros2 run rqt_image_view rqt_image_view /aruco/image
 
 # Vérifier le flux lu par le nœud ArUco
 ros2 topic hz /mcc/camera/image_raw
@@ -118,6 +119,9 @@ ros2 launch stepper_foc_1_hw stepper_foc_test.launch.py
 # Navigation (simulation)
 ros2 launch bnav nav.launch.py sim:=true
 ros2 launch bnav nav.launch.py sim:=true mission:=box
+
+/ca launch bnav nav.launch.py sim:=true mission:=box \
+    drop_locations:="0.25,0.5,0;0.25,1.5,0;2.75,0.5,0;2.75,1.5,0"
 
 # Navigation (matériel réel)
 ros2 launch bnav nav.launch.py sim:=false

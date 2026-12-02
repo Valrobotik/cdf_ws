@@ -14,6 +14,7 @@ def generate_launch_description():
     autostart = LaunchConfiguration('autostart')
     use_rviz = LaunchConfiguration('rviz')
     mission = LaunchConfiguration('mission')
+    drop_locations = LaunchConfiguration('drop_locations')
 
     nav2_bringup_share = FindPackageShare('nav2_bringup')
     default_params_file = PathJoinSubstitution(
@@ -46,6 +47,10 @@ def generate_launch_description():
             'mission', default_value='alternate',
             choices=['alternate', 'box', 'none'],
             description='Mission to run after Nav2 starts'),
+        DeclareLaunchArgument(
+            'drop_locations',
+            default_value='0.25,0.5,0;0.25,1.5,0;2.75,0.5,0;2.75,1.5,0',
+            description='Semicolon-separated table-frame depots: x,y,yaw;...'),
 
         # One Nav2 lifecycle manager for the servers this robot uses. The
         # optional route/collision/docking/following servers are not started;
@@ -101,9 +106,11 @@ def generate_launch_description():
                 'bt_xml': PathJoinSubstitution(
                     [FindPackageShare('bnav'), 'bt', 'box_mission.xml']),
                 'repeat': False,
+                'drop_locations': drop_locations,
                 'plugin_libs': [
                     'nav2_navigate_to_pose_action_bt_node',
                     'nav2_drive_on_heading_bt_node',
+                    'nav2_back_up_action_bt_node',
                     'nav2_clear_costmap_service_bt_node',
                     'box_mission_bt_nodes',
                 ],
