@@ -34,7 +34,6 @@
           <Fallback name="DropNavigation">
             <NavigateToPose goal="{drop}"/>
             <Sequence>
-              <Wait wait_duration="5.0"/>
               <NavigateToPose goal="{drop_alternate}"/>
             </Sequence>
           </Fallback>

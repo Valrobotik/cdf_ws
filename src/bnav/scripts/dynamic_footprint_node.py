@@ -8,8 +8,6 @@ replaced by the footprint of the robot plus the box hanging in front of it.
 
 import rclpy
 from geometry_msgs.msg import Point32, Polygon
-from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
-from rcl_interfaces.srv import SetParameters
 from rclpy.node import Node
 from std_msgs.msg import Bool
 
@@ -20,9 +18,6 @@ def polygon(points):
         msg.points.append(Point32(x=x, y=y, z=0.0))
     return msg
 
-
-BASE_INFLATION_RADIUS = 0.20
-HELD_INFLATION_RADIUS = 0.33
 
 BASE_FOOTPRINT = polygon([
     # front centre, front-right corner, right wheel, rear-right wheel,
@@ -60,34 +55,14 @@ class DynamicFootprint(Node):
             Polygon, '/global_costmap/footprint', 10)
         self.create_subscription(
             Bool, '/vacuum/front/attached', self.on_attached, 10)
-        self.param_clients = [
-            self.create_client(
-                SetParameters, '/local_costmap/local_costmap/set_parameters'),
-            self.create_client(
-                SetParameters, '/global_costmap/global_costmap/set_parameters'),
-        ]
         # The costmap footprint input is volatile, so publish periodically
         # even when the state has not changed.
         self.create_timer(0.2, self.publish_footprint)
         self.get_logger().info('Dynamic footprint node started')
 
-    def set_inflation_radius(self, radius):
-        for client in self.param_clients:
-            if not client.service_is_ready():
-                continue
-            request = SetParameters.Request()
-            request.parameters = [Parameter(
-                name='inflation_layer.inflation_radius',
-                value=ParameterValue(
-                    type=ParameterType.PARAMETER_DOUBLE,
-                    double_value=radius))]
-            client.call_async(request)
-
     def on_attached(self, msg):
         if msg.data != self.attached:
             self.attached = msg.data
-            self.set_inflation_radius(
-                HELD_INFLATION_RADIUS if self.attached else BASE_INFLATION_RADIUS)
             self.get_logger().info(
                 f"Footprint switched to "
                 f"{'carrying a box' if self.attached else 'base'}")

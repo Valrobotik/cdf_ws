@@ -14,6 +14,7 @@
 #include "rclcpp/executors.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
+#include "std_srvs/srv/set_bool.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
 using namespace std::chrono_literals;
@@ -161,6 +162,14 @@ int main(int argc, char ** argv)
     node, "navigate_to_pose");
   while (rclcpp::ok() && !nav_client->wait_for_action_server(1s)) {
     RCLCPP_INFO(node->get_logger(), "Waiting for navigate_to_pose action server");
+  }
+
+  // Gazebo loads the vacuum plugin slightly after Nav2. Wait for its service
+  // before the first Grab(false) tick so the mission does not abort during
+  // startup.
+  auto vacuum_client = node->create_client<std_srvs::srv::SetBool>("/vacuum/front");
+  while (rclcpp::ok() && !vacuum_client->wait_for_service(1s)) {
+    RCLCPP_INFO(node->get_logger(), "Waiting for /vacuum/front service");
   }
 
   try {
