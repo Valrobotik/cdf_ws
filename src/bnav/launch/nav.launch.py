@@ -83,6 +83,13 @@ def generate_launch_description():
         ),
         Node(
             package='bnav',
+            executable='dynamic_footprint_node.py',
+            name='dynamic_footprint',
+            output='screen',
+            parameters=[{'use_sim_time': sim}],
+        ),
+        Node(
+            package='bnav',
             executable='box_obstacles_node.py',
             name='box_obstacles',
             output='screen',
