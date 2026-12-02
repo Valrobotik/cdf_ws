@@ -81,6 +81,8 @@ target_include_directories(bnav_box_layer PUBLIC
 target_link_libraries(bnav_box_layer
   nav2_costmap_2d::nav2_costmap_2d_core
   nav_msgs::nav_msgs__rosidl_typesupport_cpp
+  tf2::tf2
+  tf2_ros::tf2_ros
   rclcpp::rclcpp
   pluginlib::pluginlib)
 pluginlib_export_plugin_description_file(nav2_costmap_2d bnav_box_layer.xml)
