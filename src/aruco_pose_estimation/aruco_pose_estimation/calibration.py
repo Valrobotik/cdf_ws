@@ -161,47 +161,54 @@ def matrix_to_rpy(r):
     return roll, pitch, yaw
 
 
-def box_pose_in_map(t_map_optical, p_cam, r_cam_tag, tag_to_center, center_height,
-                    long_axis_index=0, min_horizontal=0.3):
+def box_pose_in_map(t_map_optical, p_cam, r_cam_tag, tag_to_center,
+                    long_axis_index=0, min_horizontal=0.3, min_normal_z=0.8):
     """
-    Centre (x, y, z) and yaw of a box lying flat on the table, from the pose of
-    one of its tags as published by the detector.
+    Centre (x, y, z) and yaw of a box from one of its ArUco tags.
 
-    The estimated *distance* of a small tag is the least reliable part of its
-    pose (it depends on marker_size and on corner noise), so it is not used.
-    Only the direction from the camera to the tag is, which is exact. The box
-    centre is always `center_height` above the table, and the tag centre sits
-    `tag_to_center` in front of it along the tag normal n, so the tag is at
+    The box can be anywhere in the stack, so its height must not be assumed.
+    The tag's estimated 3D position is used directly:
 
-        z_tag = center_height + tag_to_center * n_z
+        tag_map = T_map_optical * p_cam
+        centre  = tag_map - tag_to_center * n
 
-    Intersecting the camera->tag ray with that height gives the tag, and the
-    box centre is `tag_to_center` behind it. This works for a top face and for
-    a side face alike.
+    Only horizontal tags are accepted: their normal is vertical. Vertical
+    tags on the box sides are ignored. This is important for stacks because
+    the top face of every box is visible from above, while side tags are at
+    different heights and produce shifted x/y positions.
 
     t_map_optical: 4x4 pose of the camera optical frame in the map
-    p_cam:         tag position in the optical frame (only its direction is used)
-    r_cam_tag:     3x3 tag orientation in the optical frame (z = out of the tag)
-    long_axis_index: in-plane tag axis (0 = x, 1 = y) parallel to the box's long side
+    p_cam:         tag position in the optical frame
+    r_cam_tag:     3x3 tag orientation in the optical frame (z = out of tag)
+    tag_to_center: tag plane to box centre along the tag normal
+    long_axis_index: in-plane tag axis (0 = x, 1 = y) parallel to the box long side
+    min_horizontal: minimum horizontal projection of the box long axis
+    min_normal_z: minimum |normal_z| for a horizontal top-face tag
 
-    Returns (x, y, z, yaw), or None if the ray does not reach the table or the
-    long axis is vertical (box not lying down).
+    Returns (x, y, z, yaw), or None if the tag is vertical, the long axis is
+    vertical, or the transform is invalid.
     """
     r_map_optical = t_map_optical[:3, :3]
-    cam = t_map_optical[:3, 3]
+    p_cam = np.asarray(p_cam, dtype=np.float64).reshape(3)
+    tag_map = t_map_optical[:3, :3] @ p_cam + t_map_optical[:3, 3]
 
-    ray = r_map_optical @ np.asarray(p_cam, dtype=np.float64)
-    ray /= np.linalg.norm(ray)
-    if ray[2] > -1e-3:
-        return None
-
-    r_tag = r_map_optical @ r_cam_tag
+    r_tag = r_map_optical @ np.asarray(r_cam_tag, dtype=np.float64)
     n = r_tag[:, 2]
-    tag_z = center_height + tag_to_center * n[2]
-    tag = cam + ray * ((tag_z - cam[2]) / ray[2])
-    centre = tag - tag_to_center * n
-
-    axis = r_tag[:, long_axis_index]
-    if math.hypot(axis[0], axis[1]) < min_horizontal:
+    if abs(n[2]) < min_normal_z:
+        # Vertical side tag: not the horizontal tag we use for box location.
         return None
-    return float(centre[0]), float(centre[1]), float(centre[2]), float(math.atan2(axis[1], axis[0]))
+
+    centre = tag_map - tag_to_center * n
+
+    # Which in-plane tag axis is the long side depends on which face of the
+    # box is visible. Use the configured axis when it is horizontal, otherwise
+    # use the other axis. A vertical-only tag is not a side face of a lying box.
+    axes = [r_tag[:, 0], r_tag[:, 1]]
+    candidates = [i for i, axis in enumerate(axes)
+                  if math.hypot(axis[0], axis[1]) >= min_horizontal]
+    if not candidates:
+        return None
+    axis_index = long_axis_index if long_axis_index in candidates else candidates[0]
+    axis = axes[axis_index]
+    return (float(centre[0]), float(centre[1]), float(centre[2]),
+            float(math.atan2(axis[1], axis[0])))

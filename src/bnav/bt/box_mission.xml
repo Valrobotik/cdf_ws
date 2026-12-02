@@ -14,6 +14,8 @@
           <DriveOnHeading dist_to_travel="0.10" speed="0.05"
               time_allowance="10.0" disable_collision_checks="true"/>
           <Grab enable="true" service_name="/vacuum/front"/>
+          <ClearEntireCostmap service_name="/global_costmap/clear_entirely_global_costmap"/>
+          <ClearEntireCostmap service_name="/local_costmap/clear_entirely_local_costmap"/>
 
           <SelectDrop drop="{drop}" drop_x="1.5" drop_y="1.0"
               drop_yaw="0.0" drop_frame="table"/>

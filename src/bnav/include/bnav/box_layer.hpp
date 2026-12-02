@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "nav2_costmap_2d/layer.hpp"
 #include "nav_msgs/msg/occupancy_grid.hpp"
@@ -30,8 +31,15 @@ public:
 private:
   void mapCallback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg);
 
+  struct PreviousCell
+  {
+    double wx;
+    double wy;
+  };
+
   nav2::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
   nav_msgs::msg::OccupancyGrid::SharedPtr map_;
+  std::vector<PreviousCell> previous_cells_;
   std::mutex mutex_;
 };
 

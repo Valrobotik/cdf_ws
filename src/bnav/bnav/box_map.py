@@ -114,19 +114,21 @@ def rasterize_boxes(boxes, width, height, resolution, origin_x, origin_y,
         grid[j0:j1, i0:i1][mask] = 100
     return grid
 
-def find_held_box_index(boxes, robot_x, robot_y, robot_yaw,
-                        forward_min=0.08, forward_max=0.42,
-                        lateral_max=0.12, expected_forward=0.215):
+def find_held_box_indices(boxes, robot_x, robot_y, robot_yaw,
+                          forward_min=0.08, forward_max=0.42,
+                          lateral_max=0.12, expected_forward=0.215,
+                          stack_radius=0.04):
     """
-    Return the index of the box that is currently inside the gripper capture
-    zone, or None.
+    Return the indices of all boxes currently carried by the vacuum.
 
-    The zone is expressed in the robot base frame:
+    The gripper capture zone is expressed in the robot base frame:
       forward  = distance along the robot heading
       lateral  = signed distance to the left of that heading
 
-    Only one box is selected. This is deliberately narrow: boxes that are
-    merely "near the robot" must stay in the obstacle map.
+    A stack of boxes is detected as several Aruco poses with the same x/y.
+    Once the best candidate is found, all boxes within stack_radius of it are
+    returned so the whole carried stack disappears from /box_map. Boxes
+    outside this small cluster remain obstacles.
     """
     c, s = math.cos(robot_yaw), math.sin(robot_yaw)
     best_index = None
@@ -149,4 +151,9 @@ def find_held_box_index(boxes, robot_x, robot_y, robot_yaw,
             best_score = score
             best_index = i
 
-    return best_index
+    if best_index is None:
+        return []
+
+    held = boxes[best_index]
+    return [i for i, b in enumerate(boxes)
+            if math.hypot(b["x"] - held["x"], b["y"] - held["y"]) <= stack_radius]

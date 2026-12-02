@@ -65,6 +65,18 @@ void BoxLayer::updateCosts(
     return;
   }
 
+  // Clear cells touched on the previous update before applying the new
+  // box map. Without this, a box that disappeared from /box_map would stay
+  // marked in the master costmap forever.
+  for (const auto & previous : previous_cells_) {
+    unsigned int mx = 0;
+    unsigned int my = 0;
+    if (master_grid.worldToMap(previous.wx, previous.wy, mx, my)) {
+      master_grid.setCost(mx, my, nav2_costmap_2d::FREE_SPACE);
+    }
+  }
+  previous_cells_.clear();
+
   const auto & info = map_->info;
   const double resolution = info.resolution;
   const double origin_x = info.origin.position.x;
@@ -92,6 +104,7 @@ void BoxLayer::updateCosts(
         continue;
       }
 
+      previous_cells_.push_back({wx, wy});
       master_grid.setCost(mx, my, nav2_costmap_2d::LETHAL_OBSTACLE);
     }
   }
@@ -101,6 +114,7 @@ void BoxLayer::reset()
 {
   std::lock_guard<std::mutex> lock(mutex_);
   map_.reset();
+  previous_cells_.clear();
 }
 
 }  // namespace bnav

@@ -26,7 +26,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from visualization_msgs.msg import Marker, MarkerArray
 
-from bnav.box_map import BoxTracker, find_held_box_index, rasterize_boxes
+from bnav.box_map import BoxTracker, find_held_box_indices, rasterize_boxes
 
 
 class BoxObstaclesNode(Node):
@@ -45,6 +45,7 @@ class BoxObstaclesNode(Node):
         self.held_forward_max = p("held_forward_max", 0.42).value
         self.held_lateral_max = p("held_lateral_max", 0.12).value
         self.held_expected_forward = p("held_expected_forward", 0.215).value
+        self.held_stack_radius = p("held_stack_radius", 0.10).value
         self.robot_pose_timeout = p("robot_pose_timeout", 1.0).value
         self.box_length = p("box_length", 0.32).value
         self.box_width = p("box_width", 0.11).value
@@ -62,6 +63,7 @@ class BoxObstaclesNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.attached = False
+        self.held_relative = None
         self.base_map = None
         self.last_grid = None
         self.last_publish = 0.0
@@ -105,6 +107,8 @@ class BoxObstaclesNode(Node):
 
     def on_attached(self, msg):
         self.attached = msg.data
+        if not self.attached:
+            self.held_relative = None
 
     def on_timer(self):
         self.tracker.expire(self.now_s(), self.no_message_timeout)
@@ -131,23 +135,39 @@ class BoxObstaclesNode(Node):
         # frame; every other box remains an obstacle.
         if (self.attached and self.robot_pose is not None and
                 self.now_s() - self.robot_pose_stamp < self.robot_pose_timeout):
-            held_index = find_held_box_index(
+            held_indices = find_held_box_indices(
                 boxes, self.robot_pose.x, self.robot_pose.y, self.robot_yaw,
                 forward_min=self.held_forward_min,
                 forward_max=self.held_forward_max,
                 lateral_max=self.held_lateral_max,
-                expected_forward=self.held_expected_forward)
-            if held_index is not None:
-                b = boxes[held_index]
+                expected_forward=self.held_expected_forward,
+                stack_radius=self.held_stack_radius)
+            if held_indices:
+                b = boxes[held_indices[0]]
                 dx = b["x"] - self.robot_pose.x
                 dy = b["y"] - self.robot_pose.y
-                forward = math.cos(self.robot_yaw) * dx + math.sin(self.robot_yaw) * dy
-                lateral = -math.sin(self.robot_yaw) * dx + math.cos(self.robot_yaw) * dy
+                self.held_relative = (
+                    math.cos(self.robot_yaw) * dx + math.sin(self.robot_yaw) * dy,
+                    -math.sin(self.robot_yaw) * dx + math.cos(self.robot_yaw) * dy)
+            elif self.held_relative is not None:
+                # ArUco momentarily missed the carried stack. Predict where it
+                # should be from the last known robot-relative position and
+                # keep it out of the map instead of republishing it.
+                forward, lateral = self.held_relative
+                px = (self.robot_pose.x + math.cos(self.robot_yaw) * forward
+                      - math.sin(self.robot_yaw) * lateral)
+                py = (self.robot_pose.y + math.sin(self.robot_yaw) * forward
+                      + math.cos(self.robot_yaw) * lateral)
+                held_indices = [
+                    i for i, b in enumerate(boxes)
+                    if math.hypot(b["x"] - px, b["y"] - py) <= self.held_stack_radius]
+
+            if held_indices:
                 self.get_logger().info(
-                    f"Held box at forward={forward:.3f}, lateral={lateral:.3f}; "
-                    "excluding it from /box_map",
+                    f"Excluding {len(held_indices)} carried box(es) from /box_map",
                     throttle_duration_sec=1.0)
-                boxes = boxes[:held_index] + boxes[held_index + 1:]
+                held_set = set(held_indices)
+                boxes = [b for i, b in enumerate(boxes) if i not in held_set]
             else:
                 self.get_logger().warning(
                     "Vacuum attached but no box found in the gripper zone",

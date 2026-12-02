@@ -422,18 +422,30 @@ class ArucoNode(rclpy.node.Node):
                 continue
             p, q = pose.position, pose.orientation
             res = box_pose_in_map(T, [p.x, p.y, p.z], quat_to_matrix([q.x, q.y, q.z, q.w]),
-                                  self.box_tag_to_center, self.box_center_height,
-                                  self.box_long_axis)
+                                  self.box_tag_to_center,
+                                  self.box_long_axis,
+                                  min_normal_z=self.box_tag_min_normal_z)
             if res is None:
+                r_tag = T[:3, :3] @ quat_to_matrix([q.x, q.y, q.z, q.w])
+                n = r_tag[:, 2]
+                axes = [r_tag[:, 0], r_tag[:, 1]]
                 self.get_logger().warning(
-                    "box tag ignored: ray misses the table or the box is not lying down",
-                    throttle_duration_sec=5.0)
+                    f"box tag {int(marker_id)} ignored (not horizontal): "
+                    f"normal=({n[0]:.2f},{n[1]:.2f},{n[2]:.2f}) "
+                    f"axes=({axes[0][0]:.2f},{axes[0][1]:.2f},{axes[0][2]:.2f}) / "
+                    f"({axes[1][0]:.2f},{axes[1][1]:.2f},{axes[1][2]:.2f})",
+                    throttle_duration_sec=1.0)
                 continue
             x, y, z, yaw = res
             box = Pose()
             box.position.x, box.position.y, box.position.z = x, y, z
             box.orientation.z = math.sin(yaw / 2.0)
             box.orientation.w = math.cos(yaw / 2.0)
+            # Multiple side tags of the same box, and the tags of all boxes
+            # in one stack, project to (almost) the same x/y. Keep one pose.
+            if any(math.hypot(x - b.position.x, y - b.position.y)
+                   < self.box_cluster_distance for b in boxes.poses):
+                continue
             boxes.poses.append(box)
         self.boxes_pub.publish(boxes)
 
@@ -824,10 +836,15 @@ class ArucoNode(rclpy.node.Node):
                 type=ParameterType.PARAMETER_DOUBLE,
                 description="Distance from a box tag to the box centre, along the tag normal [m]."))
         self.declare_parameter(
-            name="box_center_height", value=0.055,
+            name="box_tag_min_normal_z", value=0.8,
             descriptor=ParameterDescriptor(
                 type=ParameterType.PARAMETER_DOUBLE,
-                description="Height of the box centre above the table when it lies down [m]."))
+                description="Minimum |normal_z| of a horizontal box tag."))
+        self.declare_parameter(
+            name="box_cluster_distance", value=0.08,
+            descriptor=ParameterDescriptor(
+                type=ParameterType.PARAMETER_DOUBLE,
+                description="Merge box poses closer than this in x/y [m]."))
         self.declare_parameter(
             name="box_tag_long_axis", value="x",
             descriptor=ParameterDescriptor(
@@ -942,7 +959,8 @@ class ArucoNode(rclpy.node.Node):
         self.boxes_topic = self.get_parameter("boxes_topic").value
         self.box_ids = {int(i) for i in self.get_parameter("box_marker_ids").value}
         self.box_tag_to_center = float(self.get_parameter("box_tag_to_center").value)
-        self.box_center_height = float(self.get_parameter("box_center_height").value)
+        self.box_tag_min_normal_z = float(self.get_parameter("box_tag_min_normal_z").value)
+        self.box_cluster_distance = float(self.get_parameter("box_cluster_distance").value)
         self.box_long_axis = {"x": 0, "y": 1}[self.get_parameter("box_tag_long_axis").value]
 
         self.robot_tag_id = int(self.get_parameter("robot_tag_id").value)

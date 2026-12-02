@@ -15,12 +15,13 @@
         held_forward_max: 0.42
         held_lateral_max: 0.12
         held_expected_forward: 0.215  # cup 0.16 + half box width 0.055
+        held_stack_radius: 0.04        # m, carried stack poses share x/y
         robot_pose_timeout: 1.0        # s
 
         # Tracking
         timeout: 0.0                  # s to keep a box after it was last seen (0 = drop at once)
         no_message_timeout: 1.0       # s without any /aruco/boxes message before boxes are dropped
         association_distance: 0.08    # m, same box across frames / seen through two faces
-        max_boxes: 15
+        max_boxes: 50
         publish_rate: 10.0            # Hz, how often the grid is recomputed
         heartbeat_period: 2.0         # s, republish the grid even if unchanged
