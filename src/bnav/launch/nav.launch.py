@@ -1,5 +1,5 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
@@ -99,37 +99,41 @@ def generate_launch_description():
                 {'use_sim_time': sim},
             ],
         ),
-        Node(
-            package='bnav',
-            executable='alternate_goals_mission',
-            name='alternate_goals_mission',
-            output='screen',
-            condition=IfCondition(
-                PythonExpression(["'", mission, "' == 'alternate'"])),
-            parameters=[{'use_sim_time': sim}],
+        TimerAction(
+            period=10.0,
+            actions=[
+                Node(
+                    package='bnav',
+                    executable='alternate_goals_mission',
+                    name='alternate_goals_mission',
+                    output='screen',
+                    condition=IfCondition(
+                        PythonExpression(["'", mission, "' == 'alternate'"])),
+                    parameters=[{'use_sim_time': sim}],
+                ),
+                Node(
+                    package='bnav',
+                    executable='alternate_goals_mission',
+                    name='box_mission',
+                    output='screen',
+                    condition=IfCondition(
+                        PythonExpression(["'", mission, "' == 'box'"])),
+                    parameters=[{
+                        'use_sim_time': sim,
+                        'bt_xml': PathJoinSubstitution(
+                            [FindPackageShare('bnav'), 'bt', 'box_mission.xml']),
+                        'repeat': False,
+                        'drop_locations': drop_locations,
+                        'plugin_libs': [
+                            'nav2_navigate_to_pose_action_bt_node',
+                            'nav2_drive_on_heading_bt_node',
+                            'nav2_back_up_action_bt_node',
+                            'nav2_wait_action_bt_node',
+                            'nav2_clear_costmap_service_bt_node',
+                            'box_mission_bt_nodes',
+                        ],
+                    }],
+                ),
+            ],
         ),
-        Node(
-            package='bnav',
-            executable='alternate_goals_mission',
-            name='box_mission',
-            output='screen',
-            condition=IfCondition(
-                PythonExpression(["'", mission, "' == 'box'"])),
-            parameters=[{
-                'use_sim_time': sim,
-                'bt_xml': PathJoinSubstitution(
-                    [FindPackageShare('bnav'), 'bt', 'box_mission.xml']),
-                'repeat': False,
-                'drop_locations': drop_locations,
-                'plugin_libs': [
-                    'nav2_navigate_to_pose_action_bt_node',
-                    'nav2_drive_on_heading_bt_node',
-                    'nav2_back_up_action_bt_node',
-                    'nav2_wait_action_bt_node',
-                    'nav2_clear_costmap_service_bt_node',
-                    'box_mission_bt_nodes',
-                ],
-            }],
-        ),
-
     ])
