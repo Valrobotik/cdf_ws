@@ -28,9 +28,9 @@ controller_server:
 
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
-      time_steps: 40
+      time_steps: 30
       model_dt: 0.05
-      batch_size: 1000
+      batch_size: 600
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4

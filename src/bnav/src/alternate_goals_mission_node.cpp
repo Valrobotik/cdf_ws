@@ -1,9 +1,14 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "behaviortree_cpp/loggers/abstract_logger.h"
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
 #include "nav2_behavior_tree/behavior_tree_engine.hpp"
@@ -18,6 +23,64 @@ using namespace std::chrono_literals;
 
 namespace bnav
 {
+
+struct NodeTiming
+{
+  int completed{0};
+  double total_seconds{0.0};
+  std::chrono::steady_clock::time_point started;
+  bool running{false};
+};
+
+class BtTimingLogger : public BT::StatusChangeLogger
+{
+public:
+  BtTimingLogger(BT::TreeNode * root, std::map<std::string, NodeTiming> & stats)
+  : BT::StatusChangeLogger(root), stats_(stats) {}
+
+  void callback(
+    BT::Duration, const BT::TreeNode & node,
+    BT::NodeStatus previous, BT::NodeStatus status) override
+  {
+    auto & stat = stats_[node.fullPath()];
+    if (status == BT::NodeStatus::RUNNING && previous != BT::NodeStatus::RUNNING) {
+      stat.started = std::chrono::steady_clock::now();
+      stat.running = true;
+    } else if (status == BT::NodeStatus::SUCCESS || status == BT::NodeStatus::FAILURE) {
+      if (stat.running) {
+        stat.total_seconds += std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - stat.started).count();
+        stat.running = false;
+      }
+      ++stat.completed;
+    }
+  }
+
+  void flush() override {}
+
+  void report(const rclcpp::Logger & logger) const
+  {
+    std::vector<std::pair<std::string, NodeTiming>> ordered(
+      stats_.begin(), stats_.end());
+    std::sort(
+      ordered.begin(), ordered.end(),
+      [](const auto & a, const auto & b) {
+        return a.second.total_seconds > b.second.total_seconds;
+      });
+    for (size_t i = 0; i < ordered.size() && i < 12; ++i) {
+      const auto & entry = ordered[i];
+      const double average = entry.second.completed > 0 ?
+        entry.second.total_seconds / entry.second.completed : 0.0;
+      RCLCPP_INFO(
+        logger, "BT node %s: total=%.2fs avg=%.2fs runs=%d",
+        entry.first.c_str(), entry.second.total_seconds, average,
+        entry.second.completed);
+    }
+  }
+
+private:
+  std::map<std::string, NodeTiming> & stats_;
+};
 
 class MissionRunner
 {
@@ -42,6 +105,7 @@ public:
     blackboard_->set<std::chrono::milliseconds>("bt_loop_duration", 10ms);
     blackboard_->set<std::chrono::milliseconds>("wait_for_service_timeout", 60000ms);
     blackboard_->set("drop_locations", drop_locations_);
+    blackboard_->set<int>("drop_count", 0);
 
     executor_.add_node(node_->get_node_base_interface());
   }
@@ -74,6 +138,7 @@ private:
         engine_->addGrootMonitoring(&tree, static_cast<uint16_t>(groot_port_));
       }
 
+      BtTimingLogger timing_logger(tree.rootNode(), timing_stats_);
       RCLCPP_INFO(node_->get_logger(), "Running behavior tree: %s", bt_xml_.c_str());
       const auto status = engine_->run(
         &tree,
@@ -82,6 +147,7 @@ private:
 
       RCLCPP_INFO(
         node_->get_logger(), "Behavior tree finished: %s", statusName(status));
+      timing_logger.report(node_->get_logger());
       return status;
     } catch (const std::exception & e) {
       RCLCPP_ERROR(
@@ -125,6 +191,7 @@ private:
   bool repeat_;
   std::string drop_locations_;
   std::unique_ptr<nav2_behavior_tree::BehaviorTreeEngine> engine_;
+  std::map<std::string, NodeTiming> timing_stats_;
   BT::Blackboard::Ptr blackboard_;
   rclcpp::executors::SingleThreadedExecutor executor_;
 };
