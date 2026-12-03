@@ -34,9 +34,9 @@ controller_server:
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
-      vx_max: 0.5
+      vx_max: 0.6
       vx_min: -0.35
-      vy_max: 0.5
+      vy_max: 0.6
       wz_max: 1.9
       ax_max: 3.0
       ax_min: -3.0
@@ -160,6 +160,7 @@ behavior_server:
 
 bt_navigator:
   ros__parameters:
+    navigator_plugins: ["navigate_to_pose"]
     global_frame: map
     robot_base_frame: base_link
     odom_topic: /odom

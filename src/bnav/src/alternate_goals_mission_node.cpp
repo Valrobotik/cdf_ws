@@ -9,11 +9,15 @@
 #include "nav2_behavior_tree/behavior_tree_engine.hpp"
 #include "nav2_ros_common/service_client.hpp"
 #include "nav2_msgs/action/navigate_to_pose.hpp"
+#include "nav2_msgs/action/back_up.hpp"
+#include "nav2_msgs/action/drive_on_heading.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp/create_client.hpp"
 #include "rclcpp/executors.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
+#include "lifecycle_msgs/srv/get_state.hpp"
 #include "std_srvs/srv/set_bool.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
@@ -43,7 +47,7 @@ public:
     blackboard_->set("node", node_);
     blackboard_->set<std::chrono::milliseconds>("server_timeout", 20s);
     blackboard_->set<std::chrono::milliseconds>("bt_loop_duration", 10ms);
-    blackboard_->set<std::chrono::milliseconds>("wait_for_service_timeout", 5000ms);
+    blackboard_->set<std::chrono::milliseconds>("wait_for_service_timeout", 60000ms);
     blackboard_->set("drop_locations", drop_locations_);
 
     executor_.add_node(node_->get_node_base_interface());
@@ -142,21 +146,6 @@ int main(int argc, char ** argv)
   node->configure();
   node->activate();
 
-  nav2::ServiceClient<std_srvs::srv::Trigger> active_client(
-    "/lifecycle_manager_nav2/is_active", node);
-  while (rclcpp::ok()) {
-    auto request = std::make_shared<std_srvs::srv::Trigger::Request>();
-    std_srvs::srv::Trigger::Response::SharedPtr response;
-    try {
-      if (active_client.invoke(request, response, 2s) && response->success) {
-        break;
-      }
-    } catch (const std::exception &) {
-      // Lifecycle manager is not up yet.
-    }
-    rclcpp::sleep_for(500ms);
-  }
-
   auto nav_client =
     rclcpp_action::create_client<nav2_msgs::action::NavigateToPose>(
     node, "navigate_to_pose");
@@ -164,13 +153,18 @@ int main(int argc, char ** argv)
     RCLCPP_INFO(node->get_logger(), "Waiting for navigate_to_pose action server");
   }
 
-  // Gazebo loads the vacuum plugin slightly after Nav2. Wait for its service
-  // before the first Grab(false) tick so the mission does not abort during
-  // startup.
-  auto vacuum_client = node->create_client<std_srvs::srv::SetBool>("/vacuum/front");
-  while (rclcpp::ok() && !vacuum_client->wait_for_service(1s)) {
-    RCLCPP_INFO(node->get_logger(), "Waiting for /vacuum/front service");
+  auto drive_client =
+    rclcpp_action::create_client<nav2_msgs::action::DriveOnHeading>(
+    node, "drive_on_heading");
+  auto backup_client =
+    rclcpp_action::create_client<nav2_msgs::action::BackUp>(node, "backup");
+  while (rclcpp::ok() &&
+    (!drive_client->wait_for_action_server(1s) ||
+    !backup_client->wait_for_action_server(1s)))
+  {
+    RCLCPP_INFO(node->get_logger(), "Waiting for behavior action servers");
   }
+
 
   try {
     bnav::MissionRunner runner(node);

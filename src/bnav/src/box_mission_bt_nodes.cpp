@@ -12,10 +12,13 @@
 
 #include "behaviortree_cpp/bt_factory.h"
 #include "geometry_msgs/msg/pose_array.hpp"
+#include "geometry_msgs/msg/twist.hpp"
+#include "geometry_msgs/msg/twist_stamped.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav2_behavior_tree/bt_service_node.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp/create_client.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/create_subscription.hpp"
 #include "std_srvs/srv/set_bool.hpp"
@@ -49,6 +52,10 @@ constexpr double kDropClearance = 0.25;     // box is at a deposit if closer tha
 constexpr double kDropRobotOffset = 0.215;  // box centre -> robot base offset
 constexpr double kTableCenterX = 1.5;       // table centre, used to pick inside side
 constexpr double kTableCenterY = 1.0;       // table centre, used to pick inside side
+constexpr double kTableXMin = 0.0;          // playable table bounds used to reject
+constexpr double kTableXMax = 3.0;          // an unreachable alternate side
+constexpr double kTableYMin = 0.0;
+constexpr double kTableYMax = 2.0;
 
 DropConfig parse_drop_config(const std::string & spec)
 {
@@ -119,6 +126,7 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch_alternate"),
+      BT::OutputPort<bool>("has_alternate", "opposite side is on the table"),
     };
   }
 
@@ -260,9 +268,23 @@ public:
         };
 
       const auto touch = make_touch(nx, ny);
-      const auto approach = make_approach(touch, nx, ny);
-      const auto touch_alternate = make_touch(-nx, -ny);
-      const auto approach_alternate = make_approach(touch_alternate, -nx, -ny);
+      auto approach = make_approach(touch, nx, ny);
+      auto touch_alternate = make_touch(-nx, -ny);
+      auto approach_alternate = make_approach(touch_alternate, -nx, -ny);
+      bool has_alternate = true;
+
+      // Do not send the robot to an opposite side that lies outside the
+      // playable table. Repeating the primary is faster than driving to a
+      // pose the global planner can never reach.
+      if (approach_alternate.pose.position.x < kTableXMin ||
+        approach_alternate.pose.position.x > kTableXMax ||
+        approach_alternate.pose.position.y < kTableYMin ||
+        approach_alternate.pose.position.y > kTableYMax)
+      {
+        approach_alternate = approach;
+        touch_alternate = touch;
+        has_alternate = false;
+      }
 
       attempted_.emplace_back(box_map.pose.position.x, box_map.pose.position.y);
       RCLCPP_INFO(
@@ -276,6 +298,7 @@ public:
       setOutput("touch", touch);
       setOutput("approach_alternate", approach_alternate);
       setOutput("touch_alternate", touch_alternate);
+      setOutput("has_alternate", has_alternate);
       return BT::NodeStatus::SUCCESS;
     }
 
@@ -450,6 +473,119 @@ private:
   std::vector<size_t> used_;
 };
 
+class MoveToPose : public BT::StatefulActionNode
+{
+public:
+  MoveToPose(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::StatefulActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+    cmd_pub_ = node_->create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<geometry_msgs::msg::PoseStamped>(
+        "goal", "base_link pose to servo to")};
+  }
+
+  BT::NodeStatus onStart() override
+  {
+    if (!getInput("goal", goal_)) {
+      return BT::NodeStatus::FAILURE;
+    }
+    start_ = node_->now();
+    last_command_ = geometry_msgs::msg::Twist();
+    return BT::NodeStatus::RUNNING;
+  }
+
+  BT::NodeStatus onRunning() override
+  {
+    if ((node_->now() - start_).seconds() > 8.0) {
+      stop();
+      return BT::NodeStatus::FAILURE;
+    }
+
+    geometry_msgs::msg::PoseStamped robot;
+    try {
+      const auto tf = tf_buffer_->lookupTransform(
+        goal_.header.frame_id, "base_link", tf2::TimePointZero);
+      robot.header = goal_.header;
+      robot.pose.position.x = tf.transform.translation.x;
+      robot.pose.position.y = tf.transform.translation.y;
+      robot.pose.orientation = tf.transform.rotation;
+    } catch (const tf2::TransformException &) {
+      return BT::NodeStatus::RUNNING;
+    }
+
+    const double dx = goal_.pose.position.x - robot.pose.position.x;
+    const double dy = goal_.pose.position.y - robot.pose.position.y;
+    const double yaw = tf2::getYaw(robot.pose.orientation);
+    const double target_yaw = tf2::getYaw(goal_.pose.orientation);
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    const double ex = c * dx + s * dy;
+    const double ey = -s * dx + c * dy;
+    double eyaw = std::atan2(std::sin(target_yaw - yaw), std::cos(target_yaw - yaw));
+
+    if (std::hypot(dx, dy) < 0.015 && std::abs(eyaw) < 0.04) {
+      stop();
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    geometry_msgs::msg::TwistStamped cmd;
+    cmd.header.stamp = node_->now();
+    cmd.header.frame_id = "base_link";
+    cmd.twist.linear.x = std::clamp(0.8 * ex, -0.08, 0.08);
+    cmd.twist.linear.y = std::clamp(0.8 * ey, -0.08, 0.08);
+    cmd.twist.angular.z = std::clamp(1.2 * eyaw, -0.45, 0.45);
+    cmd_pub_->publish(cmd);
+    last_command_ = cmd.twist;
+    return BT::NodeStatus::RUNNING;
+  }
+
+  void onHalted() override {stop();}
+
+private:
+  void stop()
+  {
+    if (cmd_pub_) {
+      geometry_msgs::msg::TwistStamped cmd;
+      cmd.header.stamp = node_->now();
+      cmd.header.frame_id = "base_link";
+      cmd_pub_->publish(cmd);
+    }
+  }
+
+  nav2::LifecycleNode::SharedPtr node_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
+  geometry_msgs::msg::PoseStamped goal_;
+  rclcpp::Time start_;
+  geometry_msgs::msg::Twist last_command_;
+};
+
+class HasAlternate : public BT::ConditionNode
+{
+public:
+  HasAlternate(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::ConditionNode(name, conf) {}
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<bool>("has_alternate", false, "alternate side exists")};
+  }
+
+  BT::NodeStatus tick() override
+  {
+    bool has_alternate = false;
+    getInput("has_alternate", has_alternate);
+    return has_alternate ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
+};
+
 class Grab : public nav2_behavior_tree::BtServiceNode<std_srvs::srv::SetBool>
 {
 public:
@@ -468,11 +604,13 @@ public:
     request_->data = enable;
   }
 
-  BT::NodeStatus on_completion(std::shared_ptr<std_srvs::srv::SetBool::Response> response)
-  override
+  BT::NodeStatus on_completion(
+    std::shared_ptr<std_srvs::srv::SetBool::Response> response) override
   {
     if (!response->success) {
-      RCLCPP_WARN(node_->get_logger(), "Vacuum request failed: %s", response->message.c_str());
+      RCLCPP_WARN(
+        node_->get_logger(), "Vacuum request failed: %s",
+        response->message.c_str());
       return BT::NodeStatus::FAILURE;
     }
     return BT::NodeStatus::SUCCESS;
@@ -486,5 +624,7 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
 {
   factory.registerNodeType<SelectBox>("SelectBox");
   factory.registerNodeType<SelectDrop>("SelectDrop");
+  factory.registerNodeType<HasAlternate>("HasAlternate");
+  factory.registerNodeType<MoveToPose>("MoveToPose");
   factory.registerNodeType<Grab>("Grab");
 }
