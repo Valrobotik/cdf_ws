@@ -43,7 +43,7 @@ struct DropConfig
 // Fixed geometry of this robot and its play area. Keeping these here avoids
 // repeating constants as BehaviorTree ports.
 constexpr double kApproachOffset = 0.225;   // box centre -> touch pose distance
-constexpr double kPreGraspDistance = 0.10;  // stand-off before the touch pose
+constexpr double kPreGraspDistance = 0.225;  // stand-off before the touch pose
 constexpr double kAttemptTolerance = 0.08;  // same box if within this distance
 constexpr double kDropClearance = 0.25;     // box is at a deposit if closer than this
 constexpr double kDropRobotOffset = 0.215;  // box centre -> robot base offset
@@ -142,6 +142,23 @@ public:
       RCLCPP_WARN_THROTTLE(
         node_->get_logger(), *node_->get_clock(), 2000, "No /aruco/boxes received");
       return BT::NodeStatus::FAILURE;
+    }
+
+    // Work on the nearest boxes first. This shortens the travel between
+    // pickups and avoids crossing the whole table for a far box.
+    try {
+      const auto robot_tf = tf_buffer_->lookupTransform(
+        "map", "base_link", tf2::TimePointZero);
+      const double rx = robot_tf.transform.translation.x;
+      const double ry = robot_tf.transform.translation.y;
+      std::sort(
+        boxes.poses.begin(), boxes.poses.end(),
+        [rx, ry](const auto & a, const auto & b) {
+          return std::hypot(a.position.x - rx, a.position.y - ry) <
+                 std::hypot(b.position.x - rx, b.position.y - ry);
+        });
+    } catch (const tf2::TransformException &) {
+      // Keep the detection order if the robot pose is not available yet.
     }
 
     std::string drop_spec;

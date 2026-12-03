@@ -17,7 +17,7 @@
               <Timeout msec="20000">
                 <NavigateToPose goal="{approach}"/>
               </Timeout>
-              <DriveOnHeading dist_to_travel="0.12" speed="0.05"
+              <DriveOnHeading dist_to_travel="0.225" speed="0.05"
                   time_allowance="10.0" disable_collision_checks="true"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
@@ -25,12 +25,12 @@
               <!-- Always create clearance after a failed primary approach;
                    the alternate side may not exist. -->
               <BackUp backup_dist="0.15" backup_speed="0.05"
-                  time_allowance="10.0" disable_collision_checks="true"/>
+                  time_allowance="10.0"/>
               <HasAlternate has_alternate="{has_alternate}"/>
               <Timeout msec="8000">
                 <NavigateToPose goal="{approach_alternate}"/>
               </Timeout>
-              <DriveOnHeading dist_to_travel="0.12" speed="0.05"
+              <DriveOnHeading dist_to_travel="0.225" speed="0.05"
                   time_allowance="10.0" disable_collision_checks="true"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
@@ -46,7 +46,7 @@
           </Fallback>
           <Grab enable="false" service_name="/vacuum/front"/>
           <BackUp backup_dist="0.15" backup_speed="0.05"
-              time_allowance="10.0" disable_collision_checks="true"/>
+              time_allowance="10.0"/>
         </Sequence>
         </RetryUntilSuccessful>
       </Sequence>
