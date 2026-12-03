@@ -128,8 +128,6 @@ def generate_launch_description():
                             'nav2_navigate_to_pose_action_bt_node',
                             'nav2_drive_on_heading_bt_node',
                             'nav2_back_up_action_bt_node',
-                            'nav2_wait_action_bt_node',
-                            'nav2_clear_costmap_service_bt_node',
                             'box_mission_bt_nodes',
                         ],
                     }],

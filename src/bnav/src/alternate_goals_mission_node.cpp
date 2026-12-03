@@ -7,19 +7,12 @@
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
 #include "nav2_behavior_tree/behavior_tree_engine.hpp"
-#include "nav2_ros_common/service_client.hpp"
 #include "nav2_msgs/action/navigate_to_pose.hpp"
-#include "nav2_msgs/action/back_up.hpp"
-#include "nav2_msgs/action/drive_on_heading.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
-#include "rclcpp/create_client.hpp"
 #include "rclcpp/executors.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
-#include "lifecycle_msgs/srv/get_state.hpp"
-#include "std_srvs/srv/set_bool.hpp"
-#include "std_srvs/srv/trigger.hpp"
 
 using namespace std::chrono_literals;
 
@@ -151,18 +144,6 @@ int main(int argc, char ** argv)
     node, "navigate_to_pose");
   while (rclcpp::ok() && !nav_client->wait_for_action_server(1s)) {
     RCLCPP_INFO(node->get_logger(), "Waiting for navigate_to_pose action server");
-  }
-
-  auto drive_client =
-    rclcpp_action::create_client<nav2_msgs::action::DriveOnHeading>(
-    node, "drive_on_heading");
-  auto backup_client =
-    rclcpp_action::create_client<nav2_msgs::action::BackUp>(node, "backup");
-  while (rclcpp::ok() &&
-    (!drive_client->wait_for_action_server(1s) ||
-    !backup_client->wait_for_action_server(1s)))
-  {
-    RCLCPP_INFO(node->get_logger(), "Waiting for behavior action servers");
   }
 
 

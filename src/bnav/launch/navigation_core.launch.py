@@ -1,5 +1,5 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, TimerAction
+from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -18,10 +18,6 @@ def generate_launch_description():
         [FindPackageShare('bnav'), 'maps', 'map.yaml'])
     default_keepout_mask_file = PathJoinSubstitution(
         [FindPackageShare('bnav'), 'maps', 'keepout_mask.yaml'])
-    default_bt_xml = PathJoinSubstitution(
-        [FindPackageShare('bnav'), 'bt', 'navigate_to_pose_no_clear.xml'])
-    default_through_bt_xml = PathJoinSubstitution(
-        [FindPackageShare('bnav'), 'bt', 'navigate_through_poses_no_clear.xml'])
 
     remappings = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
 
@@ -45,6 +41,7 @@ def generate_launch_description():
         'behavior_server',
         'velocity_smoother',
         'collision_monitor',
+        'bt_navigator',
         'waypoint_follower',
     ]
 
@@ -108,14 +105,7 @@ def generate_launch_description():
             executable='bt_navigator',
             name='bt_navigator',
             output='screen',
-            parameters=[
-                params_file,
-                {
-                    'use_sim_time': sim,
-                    'default_nav_to_pose_bt_xml': default_bt_xml,
-                    'default_nav_through_poses_bt_xml': default_through_bt_xml,
-                },
-            ],
+            parameters=[params_file, {'use_sim_time': sim}],
             remappings=remappings,
         ),
         nav_node(
@@ -135,19 +125,5 @@ def generate_launch_description():
                 'autostart': autostart,
                 'node_names': lifecycle_nodes,
             }],
-        ),
-        TimerAction(
-            period=10.0,
-            actions=[Node(
-                package='nav2_lifecycle_manager',
-                executable='lifecycle_manager',
-                name='lifecycle_manager_bt',
-                output='screen',
-                parameters=[{
-                    'use_sim_time': sim,
-                    'autostart': autostart,
-                    'node_names': ['bt_navigator'],
-                }],
-            )],
         ),
     ])

@@ -12,13 +12,10 @@
 
 #include "behaviortree_cpp/bt_factory.h"
 #include "geometry_msgs/msg/pose_array.hpp"
-#include "geometry_msgs/msg/twist.hpp"
-#include "geometry_msgs/msg/twist_stamped.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "nav2_behavior_tree/bt_service_node.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
-#include "rclcpp/create_client.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/create_subscription.hpp"
 #include "std_srvs/srv/set_bool.hpp"
@@ -50,6 +47,7 @@ constexpr double kPreGraspDistance = 0.10;  // stand-off before the touch pose
 constexpr double kAttemptTolerance = 0.08;  // same box if within this distance
 constexpr double kDropClearance = 0.25;     // box is at a deposit if closer than this
 constexpr double kDropRobotOffset = 0.215;  // box centre -> robot base offset
+constexpr double kDropFootprintRadius = 0.33;  // held footprint clearance check
 constexpr double kTableCenterX = 1.5;       // table centre, used to pick inside side
 constexpr double kTableCenterY = 1.0;       // table centre, used to pick inside side
 constexpr double kTableXMin = 0.0;          // playable table bounds used to reject
@@ -428,17 +426,40 @@ public:
         continue;
       }
 
-      bool occupied = false;
-      for (const auto & box : boxes_map) {
-        if (std::hypot(
-            box.pose.position.x - drop_map.pose.position.x,
-            box.pose.position.y - drop_map.pose.position.y) < kDropClearance)
-        {
-          occupied = true;
-          break;
-        }
+      const auto drop_clearance = [](const geometry_msgs::msg::PoseStamped & pose) {
+          const double x = pose.pose.position.x;
+          const double y = pose.pose.position.y;
+          return std::min(
+            std::min(x - kTableXMin, kTableXMax - x),
+            std::min(y - kTableYMin, kTableYMax - y)) - kDropFootprintRadius;
+        };
+      const auto is_occupied = [&](const geometry_msgs::msg::PoseStamped & pose) {
+          for (const auto & box : boxes_map) {
+            if (std::hypot(
+                box.pose.position.x - pose.pose.position.x,
+                box.pose.position.y - pose.pose.position.y) < kDropClearance)
+            {
+              return true;
+            }
+          }
+          return false;
+        };
+
+      bool primary_occupied = is_occupied(drop_map);
+      bool alternate_occupied = is_occupied(drop_alternate_map);
+      const double primary_clearance = drop_clearance(drop_map);
+      const double alternate_clearance = drop_clearance(drop_alternate_map);
+
+      // Pick the side with usable table clearance before driving there.
+      // This avoids trying to rotate/drop from a side that is already
+      // pressed against the table edge.
+      if ((primary_occupied && !alternate_occupied) ||
+        (!alternate_occupied && alternate_clearance > primary_clearance + 0.05))
+      {
+        std::swap(drop_map, drop_alternate_map);
+        std::swap(primary_occupied, alternate_occupied);
       }
-      if (occupied) {
+      if (primary_occupied) {
         continue;
       }
 
@@ -448,11 +469,12 @@ public:
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
-        "primary yaw %.2f, alternate yaw %.2f",
+        "primary yaw %.2f, alternate yaw %.2f; clearance %.2f/%.2f",
         i, locations[i].x, locations[i].y,
         drop_map.pose.position.x, drop_map.pose.position.y,
         tf2::getYaw(drop_map.pose.orientation),
-        tf2::getYaw(drop_alternate_map.pose.orientation));
+        tf2::getYaw(drop_alternate_map.pose.orientation),
+        primary_clearance, alternate_clearance);
       return BT::NodeStatus::SUCCESS;
     }
 
@@ -471,100 +493,6 @@ private:
   std::mutex mutex_;
   geometry_msgs::msg::PoseArray boxes_;
   std::vector<size_t> used_;
-};
-
-class MoveToPose : public BT::StatefulActionNode
-{
-public:
-  MoveToPose(const std::string & name, const BT::NodeConfiguration & conf)
-  : BT::StatefulActionNode(name, conf)
-  {
-    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
-    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
-    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
-    cmd_pub_ = node_->create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
-  }
-
-  static BT::PortsList providedPorts()
-  {
-    return {BT::InputPort<geometry_msgs::msg::PoseStamped>(
-        "goal", "base_link pose to servo to")};
-  }
-
-  BT::NodeStatus onStart() override
-  {
-    if (!getInput("goal", goal_)) {
-      return BT::NodeStatus::FAILURE;
-    }
-    start_ = node_->now();
-    last_command_ = geometry_msgs::msg::Twist();
-    return BT::NodeStatus::RUNNING;
-  }
-
-  BT::NodeStatus onRunning() override
-  {
-    if ((node_->now() - start_).seconds() > 8.0) {
-      stop();
-      return BT::NodeStatus::FAILURE;
-    }
-
-    geometry_msgs::msg::PoseStamped robot;
-    try {
-      const auto tf = tf_buffer_->lookupTransform(
-        goal_.header.frame_id, "base_link", tf2::TimePointZero);
-      robot.header = goal_.header;
-      robot.pose.position.x = tf.transform.translation.x;
-      robot.pose.position.y = tf.transform.translation.y;
-      robot.pose.orientation = tf.transform.rotation;
-    } catch (const tf2::TransformException &) {
-      return BT::NodeStatus::RUNNING;
-    }
-
-    const double dx = goal_.pose.position.x - robot.pose.position.x;
-    const double dy = goal_.pose.position.y - robot.pose.position.y;
-    const double yaw = tf2::getYaw(robot.pose.orientation);
-    const double target_yaw = tf2::getYaw(goal_.pose.orientation);
-    const double c = std::cos(yaw), s = std::sin(yaw);
-    const double ex = c * dx + s * dy;
-    const double ey = -s * dx + c * dy;
-    double eyaw = std::atan2(std::sin(target_yaw - yaw), std::cos(target_yaw - yaw));
-
-    if (std::hypot(dx, dy) < 0.015 && std::abs(eyaw) < 0.04) {
-      stop();
-      return BT::NodeStatus::SUCCESS;
-    }
-
-    geometry_msgs::msg::TwistStamped cmd;
-    cmd.header.stamp = node_->now();
-    cmd.header.frame_id = "base_link";
-    cmd.twist.linear.x = std::clamp(0.8 * ex, -0.08, 0.08);
-    cmd.twist.linear.y = std::clamp(0.8 * ey, -0.08, 0.08);
-    cmd.twist.angular.z = std::clamp(1.2 * eyaw, -0.45, 0.45);
-    cmd_pub_->publish(cmd);
-    last_command_ = cmd.twist;
-    return BT::NodeStatus::RUNNING;
-  }
-
-  void onHalted() override {stop();}
-
-private:
-  void stop()
-  {
-    if (cmd_pub_) {
-      geometry_msgs::msg::TwistStamped cmd;
-      cmd.header.stamp = node_->now();
-      cmd.header.frame_id = "base_link";
-      cmd_pub_->publish(cmd);
-    }
-  }
-
-  nav2::LifecycleNode::SharedPtr node_;
-  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
-  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
-  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
-  geometry_msgs::msg::PoseStamped goal_;
-  rclcpp::Time start_;
-  geometry_msgs::msg::Twist last_command_;
 };
 
 class HasAlternate : public BT::ConditionNode
@@ -625,6 +553,5 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<SelectBox>("SelectBox");
   factory.registerNodeType<SelectDrop>("SelectDrop");
   factory.registerNodeType<HasAlternate>("HasAlternate");
-  factory.registerNodeType<MoveToPose>("MoveToPose");
   factory.registerNodeType<Grab>("Grab");
 }

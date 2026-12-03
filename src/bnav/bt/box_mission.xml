@@ -17,7 +17,8 @@
               <Timeout msec="20000">
                 <NavigateToPose goal="{approach}"/>
               </Timeout>
-              <MoveToPose goal="{touch}"/>
+              <DriveOnHeading dist_to_travel="0.12" speed="0.05"
+                  time_allowance="10.0" disable_collision_checks="true"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
             <Sequence>
@@ -29,7 +30,8 @@
               <Timeout msec="8000">
                 <NavigateToPose goal="{approach_alternate}"/>
               </Timeout>
-              <MoveToPose goal="{touch}"/>
+              <DriveOnHeading dist_to_travel="0.12" speed="0.05"
+                  time_allowance="10.0" disable_collision_checks="true"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
           </Fallback>
