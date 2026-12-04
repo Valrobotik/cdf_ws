@@ -68,7 +68,7 @@ class DynamicFootprint(Node):
         ]
         # The costmap footprint input is volatile, so publish periodically
         # even when the state has not changed.
-        self.create_timer(0.2, self.publish_footprint)
+        self.create_timer(0.5, self.publish_footprint)
         self.get_logger().info('Dynamic footprint node started')
 
     def set_inflation_radius(self, radius):

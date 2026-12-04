@@ -23,5 +23,5 @@
         no_message_timeout: 1.0       # s without any /aruco/boxes message before boxes are dropped
         association_distance: 0.08    # m, same box across frames / seen through two faces
         max_boxes: 50
-        publish_rate: 10.0            # Hz, how often the grid is recomputed
+        publish_rate: 5.0            # Hz, how often the grid is recomputed
         heartbeat_period: 2.0         # s, republish the grid even if unchanged

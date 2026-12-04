@@ -17,7 +17,7 @@
         # Camera calibration (map -> camera_link published on /tf, service: /aruco_node/calibrate)
         map_frame: map # Parent frame of the published camera transform
         camera_link_frame: camera_link # Child frame (camera body link, its optical child comes from the URDF)
-        tf_publish_rate: 20.0 # Hz
+        tf_publish_rate: 5.0 # Hz
         calibrate_on_start: true # Calibrate at startup, retry until it succeeds
         calibration_frames: 30 # Detections of every reference tag to collect (median is used)
         calibration_timeout: 60.0 # Seconds before an attempt is abandoned

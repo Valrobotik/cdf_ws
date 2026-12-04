@@ -40,7 +40,7 @@
 
         <sensor name="camera" type="camera">
             <pose>0 0 0 0 0 0</pose>
-            <visualize>true</visualize>
+            <visualize>false</visualize>
             <always_on>true</always_on>
             <topic>/mcc/camera/image_raw</topic>
             <update_rate>5</update_rate>
