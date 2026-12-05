@@ -21,7 +21,7 @@ def polygon(points):
     return msg
 
 
-BASE_INFLATION_RADIUS = 0.20
+BASE_INFLATION_RADIUS = 0.21
 HELD_INFLATION_RADIUS = 0.33
 
 BASE_FOOTPRINT = polygon([
