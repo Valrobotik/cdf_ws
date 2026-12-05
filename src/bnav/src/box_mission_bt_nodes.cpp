@@ -20,6 +20,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/create_subscription.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_srvs/srv/set_bool.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2/utils.hpp"
@@ -378,6 +379,19 @@ public:
       boxes = boxes_;
     }
 
+    double robot_x = 0.0;
+    double robot_y = 0.0;
+    bool robot_known = false;
+    try {
+      const auto robot = tf_buffer_->lookupTransform(
+        map_frame, "base_link", tf2::TimePointZero);
+      robot_x = robot.transform.translation.x;
+      robot_y = robot.transform.translation.y;
+      robot_known = true;
+    } catch (const tf2::TransformException &) {
+      // Proximity preference is optional.
+    }
+
     std::vector<geometry_msgs::msg::PoseStamped> boxes_map;
     const std::string source_frame =
       boxes.header.frame_id.empty() ? map_frame : boxes.header.frame_id;
@@ -476,6 +490,16 @@ public:
         std::swap(drop_map, drop_alternate_map);
         std::swap(primary_occupied, alternate_occupied);
       }
+      if (!primary_occupied && !alternate_occupied && robot_known) {
+        const double primary_distance = std::hypot(
+          drop_map.pose.position.x - robot_x, drop_map.pose.position.y - robot_y);
+        const double alternate_distance = std::hypot(
+          drop_alternate_map.pose.position.x - robot_x,
+          drop_alternate_map.pose.position.y - robot_y);
+        if (alternate_distance + 0.20 < primary_distance) {
+          std::swap(drop_map, drop_alternate_map);
+        }
+      }
       if (primary_occupied) {
         continue;
       }
@@ -560,6 +584,7 @@ public:
       BT::InputPort<double>("tolerance", 0.08, "metres"),
       BT::InputPort<double>("max_distance", 0.75, "metres"),
       BT::InputPort<double>("min_margin", 0.12, "metres"),
+      BT::InputPort<double>("yaw_tolerance", 0.20, "radians"),
     };
   }
 
@@ -572,6 +597,7 @@ public:
     getInput("tolerance", tolerance_);
     getInput("max_distance", max_distance_);
     getInput("min_margin", min_margin_);
+    getInput("yaw_tolerance", yaw_tolerance_);
     const double margin = min_margin_;
     if (goal_.pose.position.x < margin || goal_.pose.position.x > 3.0 - margin ||
       goal_.pose.position.y < margin || goal_.pose.position.y > 2.0 - margin)
@@ -675,6 +701,123 @@ private:
   double tolerance_{0.08};
   double max_distance_{0.75};
   double min_margin_{0.12};
+  double yaw_tolerance_{0.20};
+  std::chrono::steady_clock::time_point start_{};
+};
+
+class CenterGrasp : public BT::StatefulActionNode
+{
+public:
+  CenterGrasp(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::StatefulActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    cmd_pub_ = node_->create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
+    boxes_sub_ = rclcpp::create_subscription<geometry_msgs::msg::PoseArray>(
+      *node_, "/aruco/boxes", rclcpp::QoS(10),
+      [this](const geometry_msgs::msg::PoseArray::SharedPtr msg) {boxes_ = *msg;});
+    pose_sub_ = rclcpp::create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+      *node_, "/pose", rclcpp::QoS(10),
+      [this](const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg) {
+        pose_ = msg->pose.pose;
+        pose_valid_ = true;
+      });
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<double>("offset", 0.225, "box centre ahead of base_link"),
+      BT::InputPort<double>("tolerance", 0.015, "lateral tolerance"),
+      BT::InputPort<double>("timeout", 5.0, "seconds"),
+    };
+  }
+
+  BT::NodeStatus onStart() override
+  {
+    getInput("offset", offset_);
+    getInput("tolerance", tolerance_);
+    getInput("timeout", timeout_);
+    start_ = std::chrono::steady_clock::now();
+    return BT::NodeStatus::RUNNING;
+  }
+
+  BT::NodeStatus onRunning() override
+  {
+    if (std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start_).count() > timeout_)
+    {
+      stop();
+      RCLCPP_WARN(node_->get_logger(), "CenterGrasp timeout");
+      return BT::NodeStatus::FAILURE;
+    }
+    if (!pose_valid_ || boxes_.poses.empty()) {
+      return BT::NodeStatus::RUNNING;
+    }
+
+    const double yaw = tf2::getYaw(pose_.orientation);
+    const double ex = pose_.position.x + offset_ * std::cos(yaw);
+    const double ey = pose_.position.y + offset_ * std::sin(yaw);
+    double best = 1e9;
+    geometry_msgs::msg::Pose best_pose;
+    for (const auto & box : boxes_.poses) {
+      const double d = std::hypot(box.position.x - ex, box.position.y - ey);
+      if (d < best) {
+        best = d;
+        best_pose = box;
+      }
+    }
+    if (best > 0.10) {
+      stop();
+      RCLCPP_WARN(node_->get_logger(), "CenterGrasp found no box near gripper");
+      return BT::NodeStatus::FAILURE;
+    }
+
+    const double dx = best_pose.position.x - pose_.position.x;
+    const double dy = best_pose.position.y - pose_.position.y;
+    const double forward = std::cos(yaw) * dx + std::sin(yaw) * dy;
+    const double lateral = -std::sin(yaw) * dx + std::cos(yaw) * dy;
+
+    if (std::abs(lateral) < tolerance_ && std::abs(forward - offset_) < 0.02) {
+      stop();
+      RCLCPP_INFO(
+        node_->get_logger(), "CenterGrasp aligned lateral %.3f forward %.3f",
+        lateral, forward);
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    geometry_msgs::msg::TwistStamped cmd;
+    cmd.header.stamp = node_->now();
+    cmd.header.frame_id = "base_link";
+    cmd.twist.linear.x = std::clamp(0.8 * (forward - offset_), -0.05, 0.05);
+    cmd.twist.linear.y = std::clamp(0.8 * lateral, -0.05, 0.05);
+    cmd_pub_->publish(cmd);
+    return BT::NodeStatus::RUNNING;
+  }
+
+  void onHalted() override {stop();}
+
+private:
+  void stop()
+  {
+    if (cmd_pub_) {
+      geometry_msgs::msg::TwistStamped cmd;
+      cmd.header.stamp = node_->now();
+      cmd.header.frame_id = "base_link";
+      cmd_pub_->publish(cmd);
+    }
+  }
+
+  nav2::LifecycleNode::SharedPtr node_;
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseArray>::SharedPtr boxes_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
+  geometry_msgs::msg::PoseArray boxes_;
+  geometry_msgs::msg::Pose pose_;
+  bool pose_valid_{false};
+  double offset_{0.225};
+  double tolerance_{0.015};
+  double timeout_{5.0};
   std::chrono::steady_clock::time_point start_{};
 };
 
@@ -766,5 +909,6 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<DropBudget>("DropBudget");
   factory.registerNodeType<CountDrop>("CountDrop");
   factory.registerNodeType<DriveToGoal>("DriveToGoal");
+  factory.registerNodeType<CenterGrasp>("CenterGrasp");
   factory.registerNodeType<Grab>("Grab");
 }

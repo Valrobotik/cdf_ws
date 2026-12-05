@@ -80,6 +80,14 @@ class DynamicFootprint(Node):
                     double_value=radius))]
             client.call_async(request)
 
+    def on_pickup_mode(self, msg):
+        self.pickup_mode = bool(msg.data)
+        if self.pickup_mode:
+            self.set_inflation_radius(0.01)
+        else:
+            self.set_inflation_radius(
+                HELD_INFLATION_RADIUS if self.attached else BASE_INFLATION_RADIUS)
+
     def on_attached(self, msg):
         if msg.data != self.attached:
             self.attached = msg.data

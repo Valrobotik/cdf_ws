@@ -20,6 +20,7 @@
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
+              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
             <Sequence>
@@ -33,6 +34,7 @@
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
+              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
             <Sequence>
@@ -41,6 +43,7 @@
               <DriveToGoal goal="{approach}" timeout="25.0" tolerance="0.06" max_distance="1.0" min_margin="0.04"/>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
+              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
           </Fallback>
@@ -56,11 +59,11 @@
                 <NavigateToPose goal="{drop_alternate}"/>
               </Timeout>
             </Sequence>
-            <DriveToGoal goal="{drop}" timeout="25.0" tolerance="0.08" max_distance="1.2"/>
+            <DriveToGoal goal="{drop}" timeout="30.0" tolerance="0.08" max_distance="1.2" yaw_tolerance="0.05"/>
           </Fallback>
           <Grab enable="false" service_name="/vacuum/front"/>
           <CountDrop drop_count="{drop_count}"/>
-          <BackUp backup_dist="0.20" backup_speed="0.08"
+          <BackUp backup_dist="0.10" backup_speed="0.08"
               time_allowance="10.0" disable_collision_checks="true"/>
         </Sequence>
         </RetryUntilSuccessful>
