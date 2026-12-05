@@ -3,7 +3,7 @@ from launch.substitutions import PathJoinSubstitution, LaunchConfiguration, Text
 from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch import LaunchDescription
-from launch_ros.actions import Node
+from launch_ros.actions import LifecycleNode, Node
 from launch.actions import DeclareLaunchArgument
 from launch_ros.substitutions import FindPackageShare
 from launch.conditions import IfCondition, UnlessCondition
@@ -102,9 +102,18 @@ def generate_launch_description():
         choices=['true', 'false', 'True', 'False']
     )
 
-    aruco_node = Node(
+    autostart_arg = DeclareLaunchArgument(
+        name='autostart',
+        default_value='true',
+        description='Automatically configure and activate the ArUco lifecycle node',
+        choices=['true', 'false', 'True', 'False']
+    )
+
+    aruco_node = LifecycleNode(
         package='aruco_pose_estimation',
         executable='aruco_node.py',
+        name='aruco_node',
+        namespace='',
         parameters=[aruco_params_file, {
             "use_sim_time": LaunchConfiguration('sim'),
             "marker_size": LaunchConfiguration('marker_size'),
@@ -163,6 +172,22 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('rviz'))
     )
 
+    # One lifecycle manager for the ArUco node. Bond monitoring is disabled
+    # because the node is a plain rclpy lifecycle node.
+    aruco_lifecycle_manager = Node(
+        package='nav2_lifecycle_manager',
+        executable='lifecycle_manager',
+        name='lifecycle_manager_aruco',
+        output='screen',
+        parameters=[{
+            'use_sim_time': LaunchConfiguration('sim'),
+            'autostart': LaunchConfiguration('autostart'),
+            'bond_timeout': 0.0,
+            'service_timeout': 120.0,
+            'node_names': ['aruco_node'],
+        }],
+    )
+
     return LaunchDescription([
         # Arguments
         marker_size_arg,
@@ -177,9 +202,11 @@ def generate_launch_description():
         output_image_topic_arg,
         sim_arg,
         rviz_arg,
+        autostart_arg,
 
         # Nodes
-        aruco_node, 
+        aruco_node,
+        aruco_lifecycle_manager,
         # camera_feed_depth_node,
         # camera_feed_node,
         rviz2_node

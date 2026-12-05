@@ -107,6 +107,10 @@ sudo ip link set can0 down
 ## Lancer les nodes
 
 ```bash
+# Gazebo + caméra + ArUco + Nav2 + RViz + rqt_image_view
+ros2 launch cdf_bringup sim_bringup.launch.py \
+  sim:=true stones:=full mission:=box rviz:=true image_view:=true
+
 # Simulation Gazebo (ros2_control via gz_ros2_control)
 ros2 launch cdf_bringup bringup.launch.py sim:=true
 

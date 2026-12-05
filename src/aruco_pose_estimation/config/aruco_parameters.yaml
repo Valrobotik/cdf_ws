@@ -17,10 +17,8 @@
         # Camera calibration (map -> camera_link published on /tf, service: /aruco_node/calibrate)
         map_frame: map # Parent frame of the published camera transform
         camera_link_frame: camera_link # Child frame (camera body link, its optical child comes from the URDF)
-        tf_publish_rate: 5.0 # Hz
-        calibrate_on_start: true # Calibrate at startup, retry until it succeeds
+        calibrate_on_start: true # Calibrate during activation; activation fails if it does not succeed
         calibration_frames: 30 # Detections of every reference tag to collect (median is used)
-        calibration_timeout: 60.0 # Seconds before an attempt is abandoned
         max_reprojection_error_px: 2.0 # Reject calibrations with a larger RMS reprojection error
         # Play-area frame published as map -> table after a successful calibration.
         # Origin = top-right corner of the play area, x towards the left, y towards the bottom.

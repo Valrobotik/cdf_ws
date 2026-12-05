@@ -27,7 +27,7 @@ Services:
 Camera calibration:
     The node estimates the pose of the camera in the map frame from the 4 reference
     tags fixed on the playing area (positions given by the reference_tag_* parameters)
-    and publishes it on /tf as `map_frame -> camera_link_frame` at tf_publish_rate Hz.
+    and publishes it on /tf as `map_frame -> camera_link_frame` with each processed frame.
     Nothing is published on that transform until a calibration has succeeded.
     A calibration runs at startup (calibrate_on_start) and every time ~/calibrate
     is called. A failed calibration never overwrites the last good one.
@@ -59,10 +59,9 @@ Parameters:
     output_image_topic - topic to publish annotated image (default /aruco_image)
     map_frame - parent frame of the published camera transform (default "map")
     camera_link_frame - child frame of the published camera transform (default "camera_link")
-    tf_publish_rate - rate [Hz] at which the calibrated transform is published (default 20)
-    calibrate_on_start - calibrate automatically at startup, retrying until it works (default True)
+    calibrate_on_start - calibrate during activation; activation does not succeed before a
+        calibration does, and there is no timeout (default True)
     calibration_frames - number of detections of every reference tag to collect (default 30)
-    calibration_timeout - give up a calibration attempt after this many seconds (default 15)
     max_reprojection_error_px - reject a calibration with a larger RMS error (default 2.0)
     reference_tag_ids / reference_tag_x / reference_tag_y - tag ids and centre positions
         in the map frame [m]
@@ -91,6 +90,7 @@ import rclpy
 import rclpy.node
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.lifecycle import LifecycleNode, TransitionCallbackReturn
 import rclpy.time
 import tf2_ros
 from rclpy.qos import qos_profile_default
@@ -100,7 +100,6 @@ import message_filters
 # Python imports
 import math
 import threading
-import time
 import numpy as np
 import cv2
 
@@ -124,9 +123,8 @@ from rcl_interfaces.msg import ParameterDescriptor, ParameterType
 class _CalibrationRequest:
     """One calibration attempt. `result` is (success, message) once `event` is set."""
 
-    def __init__(self, num_frames, timeout, tag_ids):
+    def __init__(self, num_frames, tag_ids):
         self.num_frames = num_frames
-        self.deadline = time.monotonic() + timeout
         self.samples = {i: [] for i in tag_ids}
         self.event = threading.Event()
         self.result = None
@@ -142,83 +140,61 @@ class _CalibrationRequest:
             return True
 
 
-class ArucoNode(rclpy.node.Node):
+class ArucoNode(LifecycleNode):
     def __init__(self):
         super().__init__("aruco_node")
 
         self.initialize_parameters()
 
-        # Make sure we have a valid dictionary id:
-        try:
-            dictionary_id = cv2.aruco.__getattribute__(self.dictionary_id_name)
-            # check if the dictionary_id is a valid dictionary inside ARUCO_DICT values
-            if dictionary_id not in ARUCO_DICT.values():
-                raise AttributeError
-        except AttributeError:
-            self.get_logger().error(
-                "bad aruco_dictionary_id: {}".format(self.dictionary_id_name)
-            )
-            options = "\n".join([s for s in ARUCO_DICT])
-            self.get_logger().error("valid options: {}".format(options))
-
-        # Set up subscriptions to the camera info and camera image topics
-
-        # camera info topic for the camera calibration parameters
-        self.info_sub = self.create_subscription(
-            CameraInfo, self.info_topic, self.info_callback, qos_profile_default
-        )
-
-        # select the type of input to use for the pose estimation
-        if (bool(self.use_depth_input)):
-            # use both rgb and depth image topics for the pose estimation
-
-            # create a message filter to synchronize the image and depth image topics
-            self.image_sub = message_filters.Subscriber(self, Image, self.image_topic,
-                                                        qos_profile=qos_profile_default)
-            self.depth_image_sub = message_filters.Subscriber(self, Image, self.depth_image_topic,
-                                                              qos_profile=qos_profile_default)
-
-            # create synchronizer between the 2 topics using message filters and approximate time policy
-            # slop is the maximum time difference between messages that are considered synchronized
-            self.synchronizer = message_filters.ApproximateTimeSynchronizer(
-                [self.image_sub, self.depth_image_sub], queue_size=10, slop=0.05
-            )
-            self.synchronizer.registerCallback(self.rgb_depth_sync_callback)
-        else:
-            # rely only on the rgb image topic for the pose estimation
-
-            # create a subscription to the image topic
-            self.image_sub = self.create_subscription(
-                Image, self.image_topic, self.image_callback, qos_profile_default
-            )
-
-        # Set up publishers
-        self.poses_pub = self.create_publisher(PoseArray, self.markers_visualization_topic, 10)
-        self.pose_pub = self.create_publisher(PoseWithCovarianceStamped, '/pose', 10)
-        self.set_pose_pub = self.create_publisher(PoseWithCovarianceStamped, '/set_pose', 10)
-        self.markers_pub = self.create_publisher(ArucoMarkers, self.detected_markers_topic, 10)
-        self.image_pub = self.create_publisher(Image, self.output_image_topic, 10)
-        self.boxes_pub = self.create_publisher(PoseArray, self.boxes_topic, 10)
-
-        # Set up fields for camera parameters
+        # Runtime state. All ROS entities are created in on_configure() and
+        # only publish/process while the node is in the active state.
+        self._active = False
+        self._lifecycle_publishers = []
         self.info_msg = None
         self.intrinsic_mat = None
         self.distortion = None
+        self._init_calibration_state()
 
-        # code for updated version of cv2 (4.7.0)
-        self.aruco_dictionary = cv2.aruco.getPredefinedDictionary(dictionary_id)
-        self.aruco_parameters = cv2.aruco.DetectorParameters()
-        self.aruco_detector = cv2.aruco.ArucoDetector(self.aruco_dictionary, self.aruco_parameters)
+        # Callback groups must exist before the executor starts, otherwise
+        # rclpy does not register groups created later (during configure or
+        # activate) and their timers/services never run.
+        self.calibration_group = MutuallyExclusiveCallbackGroup()
+        self.sensor_group = MutuallyExclusiveCallbackGroup()
 
-        # old code version
-        # self.aruco_dictionary = cv2.aruco.Dictionary_get(dictionary_id)
-        # self.aruco_parameters = cv2.aruco.DetectorParameters_create()
+        # Create the TF interfaces and their timer before the executor starts.
+        # A timer created from on_activate() after the node was added to the
+        # executor is not guaranteed to be picked up by rclpy.
+        # TF interfaces are also created before the executor starts: adding
+        # subscriptions from inside a lifecycle transition can make rclpy add
+        # the same entity to the executor wait set twice.
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.tf_broadcaster = tf2_ros.TransformBroadcaster(self)
 
-        self.bridge = CvBridge()
+        # Inputs are created before the executor starts. Creating
+        # subscriptions from inside on_configure() can make rclpy add the
+        # same entity to the executor wait set twice (RCLError).
+        self.info_sub = self.create_subscription(
+            CameraInfo, self.info_topic, self.info_callback,
+            qos_profile_default, callback_group=self.sensor_group)
+        if bool(self.use_depth_input):
+            self.image_sub = message_filters.Subscriber(
+                self, Image, self.image_topic, qos_profile=qos_profile_default)
+            self.depth_image_sub = message_filters.Subscriber(
+                self, Image, self.depth_image_topic,
+                qos_profile=qos_profile_default)
+            self.synchronizer = message_filters.ApproximateTimeSynchronizer(
+                [self.image_sub, self.depth_image_sub], queue_size=10, slop=0.05)
+            self.synchronizer.registerCallback(self.rgb_depth_sync_callback)
+        else:
+            self.image_sub = self.create_subscription(
+                Image, self.image_topic, self.image_callback,
+                qos_profile_default, callback_group=self.sensor_group)
 
-        self.initialize_calibration()
-
-    def initialize_calibration(self):
+    # ------------------------------------------------------------------
+    # Lifecycle transitions
+    # ------------------------------------------------------------------
+    def _init_calibration_state(self):
         self._cal_lock = threading.Lock()
         self._cal_request = None
         self._pose_lock = threading.Lock()
@@ -228,25 +204,128 @@ class ArucoNode(rclpy.node.Node):
         self._robot_tag_tf = None      # cached (R_base_link, t_base_link, link_height)
         self._ekf_pose_set = False
 
-        # TF: the listener is used to read the fixed camera_link -> optical frame
-        # transform from the URDF, the broadcaster to publish map -> camera_link
-        self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
-        self.tf_broadcaster = tf2_ros.TransformBroadcaster(self)
+    def on_configure(self, state):
+        """Create the ROS interfaces. Called once by the lifecycle manager."""
+        self.get_logger().info("Configuring ArUco node")
+        self._init_calibration_state()
+        # Keep any camera_info received between construction and configure.
 
-        # separate callback groups so the (blocking) service and the TF timer
-        # are not stalled by image processing
-        self.create_service(Trigger, "~/calibrate", self.calibrate_callback,
-                            callback_group=MutuallyExclusiveCallbackGroup())
-        self.create_timer(1.0 / max(self.tf_publish_rate, 0.1), self.publish_tf,
-                          callback_group=MutuallyExclusiveCallbackGroup())
-        # handles calibration timeouts and startup retries
-        self.create_timer(0.5, self.calibration_watchdog)
+        # Make sure we have a valid dictionary id:
+        try:
+            dictionary_id = cv2.aruco.__getattribute__(self.dictionary_id_name)
+            # check if the dictionary_id is a valid dictionary inside ARUCO_DICT values
+            if dictionary_id not in ARUCO_DICT.values():
+                raise AttributeError
+        except AttributeError:
+            self.get_logger().error(
+                "bad aruco_dictionary_id: {}".format(self.dictionary_id_name))
+            options = "\n".join([s for s in ARUCO_DICT])
+            self.get_logger().error("valid options: {}".format(options))
+            return TransitionCallbackReturn.FAILURE
 
-        if self.calibrate_on_start:
-            self.get_logger().info("Calibration will run at startup.")
+        self.aruco_dictionary = cv2.aruco.getPredefinedDictionary(dictionary_id)
+        self.aruco_parameters = cv2.aruco.DetectorParameters()
+        self.aruco_detector = cv2.aruco.ArucoDetector(
+            self.aruco_dictionary, self.aruco_parameters)
+        self.bridge = CvBridge()
+
+        # Lifecycle publishers only emit while this node is active.
+        self.poses_pub = self.create_lifecycle_publisher(
+            PoseArray, self.markers_visualization_topic, 10)
+        self.pose_pub = self.create_lifecycle_publisher(
+            PoseWithCovarianceStamped, '/pose', 10)
+        self.set_pose_pub = self.create_lifecycle_publisher(
+            PoseWithCovarianceStamped, '/set_pose', 10)
+        self.markers_pub = self.create_lifecycle_publisher(
+            ArucoMarkers, self.detected_markers_topic, 10)
+        self.image_pub = self.create_lifecycle_publisher(
+            Image, self.output_image_topic, 10)
+        self.boxes_pub = self.create_lifecycle_publisher(
+            PoseArray, self.boxes_topic, 10)
+        self._lifecycle_publishers = [
+            self.poses_pub, self.pose_pub, self.set_pose_pub, self.markers_pub,
+            self.image_pub, self.boxes_pub]
+
+        # The service runs in its own group so a long calibration does not
+        # block the image callbacks.
+        self.calibrate_srv = self.create_service(
+            Trigger, "~/calibrate", self.calibrate_callback,
+            callback_group=self.calibration_group)
+
         self.get_logger().info(
-            "Calibration service available at {}".format(self.get_fully_qualified_name() + "/calibrate"))
+            "Calibration service available at {}".format(
+                self.get_fully_qualified_name() + "/calibrate"))
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_activate(self, state):
+        ret = super().on_activate(state)
+        if ret != TransitionCallbackReturn.SUCCESS:
+            return ret
+
+        self._active = True
+        if not self.calibrate_on_start:
+            return TransitionCallbackReturn.SUCCESS
+
+        # Activation is the calibration gate: the lifecycle manager reports
+        # this node active only once a calibration succeeded.  There is no
+        # timeout: the robot may be started long before the tags are visible.
+        self.get_logger().info("Activating ArUco: waiting for calibration")
+        req = self._start_calibration()
+        while rclpy.ok() and self._active and not self.calibrated:
+            if req.event.wait(timeout=0.2):
+                if req.result is not None and req.result[0]:
+                    self.calibrated = True
+                    break
+                req = self._start_calibration()
+
+        if not self.calibrated:
+            self.get_logger().warning("ArUco activation interrupted")
+            self._active = False
+            return TransitionCallbackReturn.FAILURE
+
+        self.get_logger().info("ArUco node active and calibrated")
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_deactivate(self, state):
+        self._active = False
+
+        with self._cal_lock:
+            req = self._cal_request
+            self._cal_request = None
+        if req is not None:
+            req.finish(False, "node deactivated")
+
+        with self._pose_lock:
+            self._T_map_link = None
+            self._T_map_optical = None
+        self.calibrated = False
+        self._robot_tag_tf = None
+        self.get_logger().info("ArUco node inactive")
+        return super().on_deactivate(state)
+
+    def on_cleanup(self, state):
+        self._active = False
+
+        for pub in self._lifecycle_publishers:
+            self.destroy_publisher(pub)
+        self._lifecycle_publishers = []
+
+        for attr in ('calibrate_srv',):
+            srv = getattr(self, attr, None)
+            if srv is not None:
+                self.destroy_service(srv)
+                setattr(self, attr, None)
+
+        self.info_msg = None
+        self.intrinsic_mat = None
+        self.distortion = None
+        self._init_calibration_state()
+        self.get_logger().info("ArUco node cleaned up")
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_shutdown(self, state):
+        self._active = False
+        return TransitionCallbackReturn.SUCCESS
 
     def _start_calibration(self) -> _CalibrationRequest:
         """Start a calibration attempt, or join the one already running."""
@@ -254,7 +333,7 @@ class ArucoNode(rclpy.node.Node):
             req = self._cal_request
             if req is not None and not req.event.is_set():
                 return req
-            req = _CalibrationRequest(self.calibration_frames, self.calibration_timeout, self.ref_ids)
+            req = _CalibrationRequest(self.calibration_frames, self.ref_ids)
             self._cal_request = req
         self.get_logger().info("Calibration started: collecting {} detections of tags {}".format(
             self.calibration_frames, self.ref_ids))
@@ -270,31 +349,17 @@ class ArucoNode(rclpy.node.Node):
         return self.info_msg.header.frame_id
 
     def calibrate_callback(self, request, response):
+        if not self._active:
+            response.success = False
+            response.message = "ArUco node is not active"
+            return response
         req = self._start_calibration()
-        # the watchdog enforces the timeout; the extra margin is only a backstop
-        if not req.event.wait(timeout=self.calibration_timeout + 5.0):
-            self._fail_calibration(req, "calibration did not finish in time")
+        while rclpy.ok() and self._active and not req.event.wait(timeout=0.5):
+            pass
+        if req.result is None:
+            req.finish(False, "calibration interrupted")
         response.success, response.message = req.result
         return response
-
-    def calibration_watchdog(self):
-        with self._cal_lock:
-            req = self._cal_request
-        active = req is not None and not req.event.is_set()
-
-        if active and time.monotonic() > req.deadline:
-            if self.info_msg is None:
-                msg = "no camera info received on {}".format(self.info_topic)
-            else:
-                counts = {i: len(v) for i, v in req.samples.items()}
-                missing = [i for i, n in counts.items() if n < req.num_frames]
-                msg = "timed out; detections per reference tag: {} (need {}), missing/occluded: {}".format(
-                    counts, req.num_frames, missing)
-            self._fail_calibration(req, msg)
-            active = False
-
-        if not active and self.calibrate_on_start and not self.calibrated:
-            self._start_calibration()
 
     def _calibration_active(self):
         req = self._cal_request
@@ -358,19 +423,20 @@ class ArucoNode(rclpy.node.Node):
         with self._pose_lock:
             self._T_map_link = T_map_link
             self._T_map_optical = T_map_optical
-        self.calibrated = True
-
         roll, pitch, yaw = matrix_to_rpy(T_map_link[:3, :3])
         message = ("camera_link in {}: xyz = [{:.4f}, {:.4f}, {:.4f}] m, rpy = [{:.4f}, {:.4f}, {:.4f}] rad, "
                    "reprojection RMS {:.2f} px".format(
                        self.map_frame, *T_map_link[:3, 3], roll, pitch, yaw, rms_px))
         if req.finish(True, message):
+            self.calibrated = True
             self.get_logger().info("Calibration succeeded: " + message)
             self.get_logger().info(
                 "Publishing {} -> {} (origin at top-right of the play area, x left, y down)".format(
                     self.map_frame, self.table_frame))
 
     def publish_tf(self):
+        if not self._active:
+            return
         with self._pose_lock:
             T = self._T_map_link
         if T is None:
@@ -578,8 +644,11 @@ class ArucoNode(rclpy.node.Node):
 
         # Assume that camera parameters will remain the same...
         self.destroy_subscription(self.info_sub)
+        self.info_sub = None
 
     def image_callback(self, img_msg: Image):
+        if not self._active:
+            return
         if self.info_msg is None:
             self.get_logger().warning("No camera info has been received!")
             return
@@ -628,6 +697,11 @@ class ArucoNode(rclpy.node.Node):
 
         # publish the image frame with computed markers positions over the image
         self.image_pub.publish(self.bridge.cv2_to_imgmsg(frame, "rgb8"))
+        # Publish the calibrated map -> camera_link / map -> table transforms
+        # with each processed frame.  The camera rate is sufficient and does
+        # not depend on a separate timer.
+        if self.calibrated:
+            self.publish_tf()
 
     def depth_image_callback(self, depth_msg: Image):
         if self.info_msg is None:
@@ -635,6 +709,11 @@ class ArucoNode(rclpy.node.Node):
             return
 
     def rgb_depth_sync_callback(self, rgb_msg: Image, depth_msg: Image):
+        if not self._active:
+            return
+        if self.info_msg is None:
+            self.get_logger().warning("No camera info has been received!")
+            return
 
         # convert the image messages to cv2 format
         cv_depth_image = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding="16UC1")
@@ -675,6 +754,8 @@ class ArucoNode(rclpy.node.Node):
 
         # publish the image frame with computed markers positions over the image
         self.image_pub.publish(self.bridge.cv2_to_imgmsg(frame, "rgb8"))
+        if self.calibrated:
+            self.publish_tf()
 
     def initialize_parameters(self):
         # Declare and read parameters from aruco_params.yaml
@@ -779,11 +860,6 @@ class ArucoNode(rclpy.node.Node):
                 type=ParameterType.PARAMETER_STRING,
                 description="Child frame of the published camera transform (the camera body link)."))
         self.declare_parameter(
-            name="tf_publish_rate", value=20.0,
-            descriptor=ParameterDescriptor(
-                type=ParameterType.PARAMETER_DOUBLE,
-                description="Rate [Hz] at which map -> camera_link is published."))
-        self.declare_parameter(
             name="calibrate_on_start", value=True,
             descriptor=ParameterDescriptor(
                 type=ParameterType.PARAMETER_BOOL,
@@ -793,11 +869,6 @@ class ArucoNode(rclpy.node.Node):
             descriptor=ParameterDescriptor(
                 type=ParameterType.PARAMETER_INTEGER,
                 description="Detections of every reference tag to collect per calibration."))
-        self.declare_parameter(
-            name="calibration_timeout", value=15.0,
-            descriptor=ParameterDescriptor(
-                type=ParameterType.PARAMETER_DOUBLE,
-                description="Seconds before a calibration attempt is abandoned."))
         self.declare_parameter(
             name="max_reprojection_error_px", value=2.0,
             descriptor=ParameterDescriptor(
@@ -818,7 +889,6 @@ class ArucoNode(rclpy.node.Node):
             descriptor=ParameterDescriptor(
                 type=ParameterType.PARAMETER_DOUBLE_ARRAY,
                 description="y of the reference tag centres in the map frame [m] (same order as ids)."))
-
         self.declare_parameter(
             name="table_frame", value="table",
             descriptor=ParameterDescriptor(
@@ -961,10 +1031,8 @@ class ArucoNode(rclpy.node.Node):
         # Calibration parameters
         self.map_frame = self.get_parameter("map_frame").value
         self.camera_link_frame = self.get_parameter("camera_link_frame").value
-        self.tf_publish_rate = float(self.get_parameter("tf_publish_rate").value)
         self.calibrate_on_start = bool(self.get_parameter("calibrate_on_start").value)
         self.calibration_frames = int(self.get_parameter("calibration_frames").value)
-        self.calibration_timeout = float(self.get_parameter("calibration_timeout").value)
         self.max_reprojection_error_px = float(self.get_parameter("max_reprojection_error_px").value)
 
         self.table_frame = self.get_parameter("table_frame").value

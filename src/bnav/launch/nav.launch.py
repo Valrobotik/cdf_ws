@@ -1,5 +1,5 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
@@ -16,6 +16,7 @@ def generate_launch_description():
     mission = LaunchConfiguration('mission')
     drop_locations = LaunchConfiguration('drop_locations')
     keepout_mask = LaunchConfiguration('keepout_mask')
+    start_mission = LaunchConfiguration('start_mission')
 
     nav2_bringup_share = FindPackageShare('nav2_bringup')
     default_params_file = PathJoinSubstitution(
@@ -53,6 +54,10 @@ def generate_launch_description():
             'mission', default_value='alternate',
             choices=['alternate', 'box', 'none'],
             description='Mission to run after Nav2 starts'),
+        DeclareLaunchArgument(
+            'start_mission', default_value='true',
+            description='Launch the mission runner (disabled when an external '
+                        'supervisor starts it)'),
         DeclareLaunchArgument(
             'drop_locations',
             default_value='table;0.25,0.4,0;0.7,0.55,0.785398;0.85,1.0,1.570796;0.25,1.6,0;0.7,1.45,-0.785398',
@@ -99,39 +104,40 @@ def generate_launch_description():
                 {'use_sim_time': sim},
             ],
         ),
-        TimerAction(
-            period=10.0,
-            actions=[
-                Node(
-                    package='bnav',
-                    executable='alternate_goals_mission',
-                    name='alternate_goals_mission',
-                    output='screen',
-                    condition=IfCondition(
-                        PythonExpression(["'", mission, "' == 'alternate'"])),
-                    parameters=[{'use_sim_time': sim}],
-                ),
-                Node(
-                    package='bnav',
-                    executable='alternate_goals_mission',
-                    name='box_mission',
-                    output='screen',
-                    condition=IfCondition(
-                        PythonExpression(["'", mission, "' == 'box'"])),
-                    parameters=[{
-                        'use_sim_time': sim,
-                        'bt_xml': PathJoinSubstitution(
-                            [FindPackageShare('bnav'), 'bt', 'box_mission.xml']),
-                        'repeat': False,
-                        'drop_locations': drop_locations,
-                        'plugin_libs': [
-                            'nav2_navigate_to_pose_action_bt_node',
-                            'nav2_drive_on_heading_bt_node',
-                            'nav2_back_up_action_bt_node',
-                            'box_mission_bt_nodes',
-                        ],
-                    }],
-                ),
-            ],
+        # Started after the readiness chain (sim_bringup starts it from the
+        # supervisor); no fixed delay is used.
+        Node(
+            package='bnav',
+            executable='alternate_goals_mission',
+            name='alternate_goals_mission',
+            output='screen',
+            condition=IfCondition(
+                PythonExpression([
+                    "'", start_mission, "' == 'true' and '",
+                    mission, "' == 'alternate'"])),
+            parameters=[{'use_sim_time': sim}],
+        ),
+        Node(
+            package='bnav',
+            executable='alternate_goals_mission',
+            name='box_mission',
+            output='screen',
+            condition=IfCondition(
+                PythonExpression([
+                    "'", start_mission, "' == 'true' and '",
+                    mission, "' == 'box'"])),
+            parameters=[{
+                'use_sim_time': sim,
+                'bt_xml': PathJoinSubstitution(
+                    [FindPackageShare('bnav'), 'bt', 'box_mission.xml']),
+                'repeat': False,
+                'drop_locations': drop_locations,
+                'plugin_libs': [
+                    'nav2_navigate_to_pose_action_bt_node',
+                    'nav2_drive_on_heading_bt_node',
+                    'nav2_back_up_action_bt_node',
+                    'box_mission_bt_nodes',
+                ],
+            }],
         ),
     ])

@@ -28,6 +28,11 @@ install(DIRECTORY
   DESTINATION share/${PROJECT_NAME}
 )
 
+install(PROGRAMS
+  scripts/stack_supervisor.py
+  DESTINATION lib/${PROJECT_NAME}
+)
+
 install(CODE "
   file(REMOVE_RECURSE \"\${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}/model\")
   file(COPY \"${CMAKE_CURRENT_SOURCE_DIR}/model\"
