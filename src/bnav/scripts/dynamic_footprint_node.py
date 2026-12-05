@@ -25,28 +25,25 @@ BASE_INFLATION_RADIUS = 0.20
 HELD_INFLATION_RADIUS = 0.33
 
 BASE_FOOTPRINT = polygon([
-    # front centre, front-right corner, right wheel, rear-right wheel,
-    # rear-right corner, rear-left corner, left wheel, front-left wheel,
-    # front-left corner, front centre
-    (0.175, 0.015),
-    (0.160, 0.084),
-    (0.108, 0.104),
-    (-0.108, 0.104),
-    (-0.160, 0.084),
-    (-0.160, -0.084),
-    (-0.108, -0.104),
-    (0.108, -0.104),
-    (0.160, -0.084),
-    (0.175, -0.015),
+    # Chassis plus wheels and the front suction cup: full body width, not a
+    # pointed nose that only lets the front enter inflated cells.
+    (0.175, 0.104),
+    (0.175, -0.104),
+    (-0.160, -0.104),
+    (-0.160, 0.104),
 ])
 
-# Robot plus a 320 x 110 mm box held across the front suction cup.  The box
-# centre is 0.215 m ahead of base_link; its long axis is across the robot.
+# Robot body plus the 320 x 110 mm cardboard held across the front. Only the
+# front is widened; the rear stays the width of the robot.
 HELD_FOOTPRINT = polygon([
     (0.270, 0.160),
     (0.270, -0.160),
-    (-0.160, -0.160),
-    (-0.160, 0.160),
+    (0.160, -0.160),
+    (0.160, -0.104),
+    (-0.160, -0.104),
+    (-0.160, 0.104),
+    (0.160, 0.104),
+    (0.160, 0.160),
 ])
 
 
