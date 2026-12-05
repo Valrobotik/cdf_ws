@@ -40,8 +40,6 @@ def generate_launch_description():
             # Startup orchestration uses wall time; it must not depend on the
             # simulator clock being available before the controllers.
             'use_sim_time': False,
-            'camera_image_topic': '/mcc/camera/image_raw',
-            'camera_info_topic': '/mcc/camera/camera_info',
             'aruco_manager': '/lifecycle_manager_aruco',
             'nav2_manager': '/lifecycle_manager_nav2',
         }],
@@ -104,8 +102,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'drop_locations',
             default_value=(
-                'table;0.25,0.4,0;0.7,0.55,0.785398;'
-                '0.85,1.0,1.570796;0.25,1.6,0;0.7,1.45,-0.785398'),
+                'table;0.25,0.4,0;0.25,1.6,0;0.7,0.55,0.785398;'
+                '0.85,1.0,1.570796;0.7,1.45,-0.785398'),
             description='Semicolon-separated table-frame depots: x,y,yaw;...'),
         DeclareLaunchArgument(
             'rviz', default_value='true',

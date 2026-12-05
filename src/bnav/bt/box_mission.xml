@@ -35,15 +35,28 @@
                   time_allowance="10.0" disable_collision_checks="true"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
+            <Sequence>
+              <!-- Short closed-loop recovery when Nav2 cannot reach either
+                   pre-grasp pose. -->
+              <DriveToGoal goal="{approach}" timeout="25.0" tolerance="0.06" max_distance="1.0" min_margin="0.04"/>
+              <DriveOnHeading dist_to_travel="0.10" speed="0.08"
+                  time_allowance="10.0" disable_collision_checks="true"/>
+              <Grab enable="true" service_name="/vacuum/front"/>
+            </Sequence>
           </Fallback>
 
           <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
               drop_config="{drop_locations}"/>
           <Fallback name="DropNavigation">
-            <NavigateToPose goal="{drop}"/>
+            <Timeout msec="30000">
+              <NavigateToPose goal="{drop}"/>
+            </Timeout>
             <Sequence>
-              <NavigateToPose goal="{drop_alternate}"/>
+              <Timeout msec="20000">
+                <NavigateToPose goal="{drop_alternate}"/>
+              </Timeout>
             </Sequence>
+            <DriveToGoal goal="{drop}" timeout="25.0" tolerance="0.08" max_distance="1.2"/>
           </Fallback>
           <Grab enable="false" service_name="/vacuum/front"/>
           <CountDrop drop_count="{drop_count}"/>

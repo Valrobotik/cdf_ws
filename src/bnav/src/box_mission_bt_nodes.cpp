@@ -13,6 +13,8 @@
 #include "behaviortree_cpp/bt_factory.h"
 #include "geometry_msgs/msg/pose_array.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
+#include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
+#include "geometry_msgs/msg/twist_stamped.hpp"
 #include "nav2_behavior_tree/bt_service_node.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -534,6 +536,148 @@ public:
   }
 };
 
+class DriveToGoal : public BT::StatefulActionNode
+{
+public:
+  DriveToGoal(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::StatefulActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    cmd_pub_ = node_->create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
+    pose_sub_ = rclcpp::create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+      *node_, "/pose", rclcpp::QoS(10),
+      [this](const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg) {
+        pose_ = msg->pose.pose;
+        pose_valid_ = true;
+      });
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<geometry_msgs::msg::PoseStamped>("goal"),
+      BT::InputPort<double>("timeout", 25.0, "seconds"),
+      BT::InputPort<double>("tolerance", 0.08, "metres"),
+      BT::InputPort<double>("max_distance", 0.75, "metres"),
+      BT::InputPort<double>("min_margin", 0.12, "metres"),
+    };
+  }
+
+  BT::NodeStatus onStart() override
+  {
+    if (!getInput("goal", goal_)) {
+      return BT::NodeStatus::FAILURE;
+    }
+    getInput("timeout", timeout_);
+    getInput("tolerance", tolerance_);
+    getInput("max_distance", max_distance_);
+    getInput("min_margin", min_margin_);
+    const double margin = min_margin_;
+    if (goal_.pose.position.x < margin || goal_.pose.position.x > 3.0 - margin ||
+      goal_.pose.position.y < margin || goal_.pose.position.y > 2.0 - margin)
+    {
+      RCLCPP_WARN(node_->get_logger(), "DriveToGoal target outside safe table area");
+      return BT::NodeStatus::FAILURE;
+    }
+    start_ = std::chrono::steady_clock::now();
+    RCLCPP_INFO(
+      node_->get_logger(), "DriveToGoal start target %.2f, %.2f",
+      goal_.pose.position.x, goal_.pose.position.y);
+    return BT::NodeStatus::RUNNING;
+  }
+
+  BT::NodeStatus onRunning() override
+  {
+    if (std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start_).count() > timeout_)
+    {
+      stop();
+      RCLCPP_WARN(node_->get_logger(), "DriveToGoal timeout");
+      return BT::NodeStatus::FAILURE;
+    }
+    if (!pose_valid_) {
+      return BT::NodeStatus::RUNNING;
+    }
+    if (!start_checked_) {
+      start_checked_ = true;
+      const double initial = std::hypot(
+        goal_.pose.position.x - pose_.position.x,
+        goal_.pose.position.y - pose_.position.y);
+      RCLCPP_INFO(
+        node_->get_logger(), "DriveToGoal initial distance %.3f", initial);
+      if (initial > max_distance_) {
+        stop();
+        RCLCPP_WARN(
+          node_->get_logger(),
+          "DriveToGoal refused: target too far for a final approach");
+        return BT::NodeStatus::FAILURE;
+      }
+    }
+    const double margin = min_margin_;
+    if (pose_.position.x < margin || pose_.position.x > 3.0 - margin ||
+      pose_.position.y < margin || pose_.position.y > 2.0 - margin)
+    {
+      stop();
+      RCLCPP_WARN(node_->get_logger(), "DriveToGoal stopped at table safety boundary");
+      return BT::NodeStatus::FAILURE;
+    }
+
+    const double yaw = tf2::getYaw(pose_.orientation);
+    const double dx = goal_.pose.position.x - pose_.position.x;
+    const double dy = goal_.pose.position.y - pose_.position.y;
+    const double ex = std::cos(yaw) * dx + std::sin(yaw) * dy;
+    const double ey = -std::sin(yaw) * dx + std::cos(yaw) * dy;
+    const double eyaw = std::remainder(
+      tf2::getYaw(goal_.pose.orientation) - yaw, 2.0 * M_PI);
+
+    if (std::hypot(dx, dy) < tolerance_ && std::abs(eyaw) < 0.10) {
+      stop();
+      RCLCPP_INFO(
+        node_->get_logger(), "DriveToGoal reached error %.3f, yaw %.3f",
+        std::hypot(dx, dy), eyaw);
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    geometry_msgs::msg::TwistStamped cmd;
+    cmd.header.stamp = node_->now();
+    cmd.header.frame_id = "base_link";
+    cmd.twist.linear.x = std::clamp(1.5 * ex, -0.20, 0.20);
+    cmd.twist.linear.y = std::clamp(1.5 * ey, -0.20, 0.20);
+    cmd.twist.angular.z = std::clamp(1.5 * eyaw, -0.7, 0.7);
+    cmd_pub_->publish(cmd);
+    return BT::NodeStatus::RUNNING;
+  }
+
+  void onHalted() override
+  {
+    stop();
+  }
+
+private:
+  void stop()
+  {
+    if (cmd_pub_) {
+      geometry_msgs::msg::TwistStamped cmd;
+      cmd.header.stamp = node_->now();
+      cmd.header.frame_id = "base_link";
+      cmd_pub_->publish(cmd);
+    }
+  }
+
+  nav2::LifecycleNode::SharedPtr node_;
+  rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
+  geometry_msgs::msg::PoseStamped goal_;
+  geometry_msgs::msg::Pose pose_;
+  bool pose_valid_{false};
+  bool start_checked_{false};
+  double timeout_{25.0};
+  double tolerance_{0.08};
+  double max_distance_{0.75};
+  double min_margin_{0.12};
+  std::chrono::steady_clock::time_point start_{};
+};
+
 class CountDrop : public BT::SyncActionNode
 {
 public:
@@ -621,5 +765,6 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<HasAlternate>("HasAlternate");
   factory.registerNodeType<DropBudget>("DropBudget");
   factory.registerNodeType<CountDrop>("CountDrop");
+  factory.registerNodeType<DriveToGoal>("DriveToGoal");
   factory.registerNodeType<Grab>("Grab");
 }

@@ -23,7 +23,7 @@ from nav2_msgs.action import (
     BackUp, ComputePathToPose, DriveOnHeading, FollowPath, Spin, Wait)
 from nav2_msgs.srv import ManageLifecycleNodes
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import CameraInfo, Image, JointState
+from sensor_msgs.msg import JointState
 from std_srvs.srv import Trigger
 
 
@@ -35,10 +35,6 @@ class StackSupervisor(Node):
         self.joint_state_topic = p(
             'joint_state_topic', '/joint_states').value
         self.odom_topic = p('odom_topic', '/odom').value
-        self.image_topic = p(
-            'camera_image_topic', '/mcc/camera/image_raw').value
-        self.info_topic = p(
-            'camera_info_topic', '/mcc/camera/camera_info').value
         self.aruco_manager = p(
             'aruco_manager', '/lifecycle_manager_aruco').value
         self.nav2_manager = p(
@@ -49,19 +45,12 @@ class StackSupervisor(Node):
 
         self.joint_state_seen = False
         self.odom_seen = False
-        self.image_seen = False
-        self.info_seen = False
         self._subscriptions = [
             self.create_subscription(
                 JointState, self.joint_state_topic, self._joint_state_cb,
                 qos_profile_default),
             self.create_subscription(
                 Odometry, self.odom_topic, self._odom_cb,
-                qos_profile_default),
-            self.create_subscription(
-                Image, self.image_topic, self._image_cb, qos_profile_default),
-            self.create_subscription(
-                CameraInfo, self.info_topic, self._info_cb,
                 qos_profile_default),
         ]
 
@@ -87,12 +76,6 @@ class StackSupervisor(Node):
 
     def _odom_cb(self, _msg):
         self.odom_seen = True
-
-    def _image_cb(self, _msg):
-        self.image_seen = True
-
-    def _info_cb(self, _msg):
-        self.info_seen = True
 
     def _wait_for(self, predicate, timeout):
         deadline = time.monotonic() + timeout
@@ -190,7 +173,7 @@ class StackSupervisor(Node):
     # Sequence
     # ------------------------------------------------------------------
     def run(self):
-        stages = 4
+        stages = 3
         start = time.monotonic()
 
         self.get_logger().info(
@@ -204,25 +187,15 @@ class StackSupervisor(Node):
             return False
 
         self.get_logger().info(
-            f'[2/{stages}] waiting for camera data on '
-            f'{self.image_topic} and {self.info_topic}')
-        if not self._wait_for(
-                lambda: self.image_seen and self.info_seen,
-                self.sensor_timeout):
-            self.get_logger().error(
-                'Camera did not publish both image and camera_info')
-            return False
-
-        self.get_logger().info(
-            f'[3/{stages}] activating ArUco via {self.aruco_manager} '
-            '(activation includes calibration)')
+            f'[2/{stages}] activating ArUco via {self.aruco_manager} '
+            '(activation waits for camera and calibration)')
         # No timeout: in a match the tags may only become visible long after
         # the computer was started.
         if not self._start_manager(self.aruco_manager, timeout=None):
             return False
 
         self.get_logger().info(
-            f'[4/{stages}] activating Nav2 via {self.nav2_manager}')
+            f'[3/{stages}] activating Nav2 via {self.nav2_manager}')
         if not self._start_nav2():
             return False
 
