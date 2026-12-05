@@ -37,11 +37,9 @@ def generate_launch_description():
         name='stack_supervisor',
         output='screen',
         parameters=[{
-            'use_sim_time': sim,
-            'required_controllers': [
-                'joint_state_broadcaster',
-                'mecanum_drive_controller',
-            ],
+            # Startup orchestration uses wall time; it must not depend on the
+            # simulator clock being available before the controllers.
+            'use_sim_time': False,
             'camera_image_topic': '/mcc/camera/image_raw',
             'camera_info_topic': '/mcc/camera/camera_info',
             'aruco_manager': '/lifecycle_manager_aruco',

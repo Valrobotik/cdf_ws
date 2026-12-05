@@ -419,9 +419,16 @@ public:
 
       geometry_msgs::msg::PoseStamped drop_map;
       geometry_msgs::msg::PoseStamped drop_alternate_map;
+      geometry_msgs::msg::PoseStamped target_map;
       try {
         drop_map = tf_buffer_->transform(drop, map_frame);
         drop_alternate_map = tf_buffer_->transform(drop_alternate, map_frame);
+        geometry_msgs::msg::PoseStamped target;
+        target.header.frame_id = drop_frame;
+        target.pose.position.x = locations[i].x;
+        target.pose.position.y = locations[i].y;
+        target.pose.orientation.w = 1.0;
+        target_map = tf_buffer_->transform(target, map_frame);
       } catch (const tf2::TransformException &) {
         continue;
       }
@@ -435,6 +442,14 @@ public:
         };
       const auto is_occupied = [&](const geometry_msgs::msg::PoseStamped & pose) {
           for (const auto & box : boxes_map) {
+            // The box at the target is the one being placed, not a third-party
+            // obstacle. Ignoring it lets the selector use the clear side.
+            if (std::hypot(
+                box.pose.position.x - target_map.pose.position.x,
+                box.pose.position.y - target_map.pose.position.y) < kDropClearance)
+            {
+              continue;
+            }
             if (std::hypot(
                 box.pose.position.x - pose.pose.position.x,
                 box.pose.position.y - pose.pose.position.y) < kDropClearance)
@@ -523,7 +538,10 @@ class CountDrop : public BT::SyncActionNode
 {
 public:
   CountDrop(const std::string & name, const BT::NodeConfiguration & conf)
-  : BT::SyncActionNode(name, conf) {}
+  : BT::SyncActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+  }
 
   static BT::PortsList providedPorts()
   {
@@ -535,8 +553,12 @@ public:
     int count = 0;
     getInput("drop_count", count);
     setOutput("drop_count", count + 1);
+    RCLCPP_INFO(node_->get_logger(), "Deposit %d completed", count + 1);
     return BT::NodeStatus::SUCCESS;
   }
+
+private:
+  nav2::LifecycleNode::SharedPtr node_;
 };
 
 class HasAlternate : public BT::ConditionNode

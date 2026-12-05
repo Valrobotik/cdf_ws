@@ -19,11 +19,11 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import qos_profile_default
 
-from controller_manager_msgs.srv import ListControllers
 from nav2_msgs.action import (
     BackUp, ComputePathToPose, DriveOnHeading, FollowPath, Spin, Wait)
 from nav2_msgs.srv import ManageLifecycleNodes
-from sensor_msgs.msg import CameraInfo, Image
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_srvs.srv import Trigger
 
 
@@ -32,9 +32,9 @@ class StackSupervisor(Node):
         super().__init__('stack_supervisor')
 
         p = self.declare_parameter
-        self.required_controllers = list(p(
-            'required_controllers',
-            ['joint_state_broadcaster', 'mecanum_drive_controller']).value)
+        self.joint_state_topic = p(
+            'joint_state_topic', '/joint_states').value
+        self.odom_topic = p('odom_topic', '/odom').value
         self.image_topic = p(
             'camera_image_topic', '/mcc/camera/image_raw').value
         self.info_topic = p(
@@ -47,21 +47,23 @@ class StackSupervisor(Node):
         self.manager_timeout = float(p('manager_timeout', 300.0).value)
         self.poll_period = float(p('poll_period', 0.25).value)
 
+        self.joint_state_seen = False
+        self.odom_seen = False
         self.image_seen = False
         self.info_seen = False
-        self.controllers_ready = False
-        self._controller_future = None
-
-        self.create_subscription(
-            Image, self.image_topic, self._image_cb, qos_profile_default)
-        self.create_subscription(
-            CameraInfo, self.info_topic, self._info_cb,
-            qos_profile_default)
-
-        self.list_controllers = self.create_client(
-            ListControllers, '/controller_manager/list_controllers')
-        self.create_timer(
-            max(self.poll_period, 0.05), self._poll_controllers)
+        self._subscriptions = [
+            self.create_subscription(
+                JointState, self.joint_state_topic, self._joint_state_cb,
+                qos_profile_default),
+            self.create_subscription(
+                Odometry, self.odom_topic, self._odom_cb,
+                qos_profile_default),
+            self.create_subscription(
+                Image, self.image_topic, self._image_cb, qos_profile_default),
+            self.create_subscription(
+                CameraInfo, self.info_topic, self._info_cb,
+                qos_profile_default),
+        ]
 
         # Used to wait until the Nav2 servers are discoverable before
         # activating bt_navigator, which looks them up during activation.
@@ -80,38 +82,17 @@ class StackSupervisor(Node):
     # ------------------------------------------------------------------
     # Readiness probes
     # ------------------------------------------------------------------
+    def _joint_state_cb(self, _msg):
+        self.joint_state_seen = True
+
+    def _odom_cb(self, _msg):
+        self.odom_seen = True
+
     def _image_cb(self, _msg):
         self.image_seen = True
 
     def _info_cb(self, _msg):
         self.info_seen = True
-
-    def _poll_controllers(self):
-        if self.controllers_ready or not self.list_controllers.service_is_ready():
-            return
-        if self._controller_future is not None and not self._controller_future.done():
-            return
-        self._controller_future = self.list_controllers.call_async(
-            ListControllers.Request())
-        self._controller_future.add_done_callback(self._controllers_done)
-
-    def _controllers_done(self, future):
-        try:
-            response = future.result()
-        except Exception as exc:
-            self.get_logger().warning(
-                f'list_controllers failed: {exc}', throttle_duration_sec=5.0)
-            return
-        states = {c.name: c.state for c in response.controller}
-        missing = [name for name in self.required_controllers
-                   if states.get(name) != 'active']
-        if not missing:
-            self.controllers_ready = True
-        else:
-            self.get_logger().info(
-                'Waiting for active controllers: ' + ', '.join(
-                    f'{name}={states.get(name, "missing")}' for name in missing),
-                throttle_duration_sec=2.0)
 
     def _wait_for(self, predicate, timeout):
         deadline = time.monotonic() + timeout
@@ -213,13 +194,13 @@ class StackSupervisor(Node):
         start = time.monotonic()
 
         self.get_logger().info(
-            f'[1/{stages}] waiting for controllers: '
-            + ', '.join(self.required_controllers))
+            f'[1/{stages}] waiting for controller outputs on '
+            f'{self.joint_state_topic} and {self.odom_topic}')
         if not self._wait_for(
-                lambda: self.controllers_ready, self.sensor_timeout):
+                lambda: self.joint_state_seen and self.odom_seen,
+                self.sensor_timeout):
             self.get_logger().error(
-                'Controllers did not become active: '
-                + ', '.join(self.required_controllers))
+                'Controllers did not publish joint states and odometry')
             return False
 
         self.get_logger().info(

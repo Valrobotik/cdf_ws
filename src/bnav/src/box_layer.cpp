@@ -152,7 +152,8 @@ void BoxLayer::updateCosts(
 void BoxLayer::reset()
 {
   std::lock_guard<std::mutex> lock(mutex_);
-  map_.reset();
+  // Keep the last known box map: a recovery that clears the costmap must not
+  // make already deposited boxes invisible to the planner.
   previous_cells_.clear();
 }
 
