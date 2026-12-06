@@ -29,6 +29,7 @@ ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/box_obstacles_node.py
   scripts/dynamic_footprint_node.py
+  scripts/bt_timing.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
