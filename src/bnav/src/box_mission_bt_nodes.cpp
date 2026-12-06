@@ -357,6 +357,8 @@ public:
         "drop_config", "", "deposit frame and locations: frame;x,y,yaw;..."),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_alternate"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre_alternate"),
     };
   }
 
@@ -420,25 +422,33 @@ public:
       // heading exact; the alternates are only used as navigation fallbacks.
       const double yaw = locations[i].yaw + M_PI / 2.0;
 
-      const auto robot_pose_for = [&](double heading) {
+      const auto robot_pose_for = [&](double heading, double extra) {
           geometry_msgs::msg::PoseStamped pose;
           pose.header.frame_id = drop_frame;
-          pose.pose.position.x = locations[i].x - kDropRobotOffset * std::cos(heading);
-          pose.pose.position.y = locations[i].y - kDropRobotOffset * std::sin(heading);
+          const double offset = kDropRobotOffset + extra;
+          pose.pose.position.x = locations[i].x - offset * std::cos(heading);
+          pose.pose.position.y = locations[i].y - offset * std::sin(heading);
           pose.pose.orientation.z = std::sin(heading / 2.0);
           pose.pose.orientation.w = std::cos(heading / 2.0);
           return pose;
         };
 
-      geometry_msgs::msg::PoseStamped drop = robot_pose_for(yaw);
-      geometry_msgs::msg::PoseStamped drop_alternate = robot_pose_for(yaw + M_PI);
+      geometry_msgs::msg::PoseStamped drop = robot_pose_for(yaw, 0.0);
+      geometry_msgs::msg::PoseStamped drop_alternate = robot_pose_for(yaw + M_PI, 0.0);
+      geometry_msgs::msg::PoseStamped drop_pre = robot_pose_for(yaw, 0.10);
+      geometry_msgs::msg::PoseStamped drop_pre_alternate =
+        robot_pose_for(yaw + M_PI, 0.10);
 
       geometry_msgs::msg::PoseStamped drop_map;
       geometry_msgs::msg::PoseStamped drop_alternate_map;
+      geometry_msgs::msg::PoseStamped drop_pre_map;
+      geometry_msgs::msg::PoseStamped drop_pre_alternate_map;
       geometry_msgs::msg::PoseStamped target_map;
       try {
         drop_map = tf_buffer_->transform(drop, map_frame);
         drop_alternate_map = tf_buffer_->transform(drop_alternate, map_frame);
+        drop_pre_map = tf_buffer_->transform(drop_pre, map_frame);
+        drop_pre_alternate_map = tf_buffer_->transform(drop_pre_alternate, map_frame);
         geometry_msgs::msg::PoseStamped target;
         target.header.frame_id = drop_frame;
         target.pose.position.x = locations[i].x;
@@ -488,6 +498,7 @@ public:
         (!alternate_occupied && alternate_clearance > primary_clearance + 0.05))
       {
         std::swap(drop_map, drop_alternate_map);
+        std::swap(drop_pre_map, drop_pre_alternate_map);
         std::swap(primary_occupied, alternate_occupied);
       }
       if (!primary_occupied && !alternate_occupied && robot_known) {
@@ -498,6 +509,7 @@ public:
           drop_alternate_map.pose.position.y - robot_y);
         if (alternate_distance + 0.20 < primary_distance) {
           std::swap(drop_map, drop_alternate_map);
+          std::swap(drop_pre_map, drop_pre_alternate_map);
         }
       }
       if (primary_occupied) {
@@ -507,6 +519,8 @@ public:
       used_.push_back(i);
       setOutput("drop", drop_map);
       setOutput("drop_alternate", drop_alternate_map);
+      setOutput("drop_pre", drop_pre_map);
+      setOutput("drop_pre_alternate", drop_pre_alternate_map);
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
