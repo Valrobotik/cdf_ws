@@ -64,7 +64,7 @@ def generate_launch_description():
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(gz_launch_path),
             launch_arguments={
-                'gz_args': [world_path, ' -r -s'],
+                'gz_args': [world_path, ' -r -s --headless-rendering'],
                 'on_exit_shutdown': 'True'
             }.items(),
         ),
