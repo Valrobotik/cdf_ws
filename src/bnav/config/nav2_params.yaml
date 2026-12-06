@@ -37,7 +37,7 @@ controller_server:
       vx_max: 0.5
       vx_min: -0.25
       vy_max: 0.5
-      wz_max: 1.5
+      wz_max: 2.0
       ax_max: 3.0
       ax_min: -3.0
       ay_max: 3.0
@@ -186,8 +186,8 @@ velocity_smoother:
     scale_velocities: false
     feedback: "OPEN_LOOP"
     # [x, y, theta] y limits matter here since this is holonomic
-    max_velocity: [0.5, 0.5, 1.5]
-    min_velocity: [-0.25, -0.5, -1.5]
+    max_velocity: [0.5, 0.5, 2.0]
+    min_velocity: [-0.25, -0.5, -2.0]
     max_accel: [2.5, 2.5, 3.2]
     max_decel: [-2.5, -2.5, -3.2]
     odom_topic: /odom
