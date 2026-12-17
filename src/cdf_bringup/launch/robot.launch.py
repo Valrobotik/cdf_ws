@@ -1,7 +1,7 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, Command
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, Command, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -42,6 +42,7 @@ def generate_launch_description():
             name='robot_state_publisher_mcc',
             output='screen',
             namespace='mcc',
+            condition=IfCondition(PythonExpression(["'", sim, "' == 'true'"])),
             parameters=[{
                 'robot_description': ParameterValue(urdf_cam, value_type=str),
                 'use_sim_time': sim}],

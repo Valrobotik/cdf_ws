@@ -46,6 +46,20 @@ def generate_launch_description():
                 description="Image and camera_info frame, matches the ArUco node",
             ),
             Node(
+                package="tf2_ros",
+                executable="static_transform_publisher",
+                name="camera_optical_tf",
+                output="screen",
+                arguments=[
+                    "--x", "0", "--y", "0", "--z", "0",
+                    "--roll", "-1.57079632679",
+                    "--pitch", "0",
+                    "--yaw", "-1.57079632679",
+                    "--frame-id", "camera_link",
+                    "--child-frame-id", "camera_link_optical",
+                ],
+            ),
+            Node(
                 package="v4l2_camera",
                 executable="v4l2_camera_node",
                 name="v4l2_camera",
