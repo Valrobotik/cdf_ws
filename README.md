@@ -131,6 +131,10 @@ ros2 launch bnav nav.launch.py sim:=true mission:=box \
 ros2 launch bnav nav.launch.py sim:=false
 ros2 launch bnav nav.launch.py sim:=false mission:=box
 
+# Nav2 rviz
+ros2 run rviz2 rviz2 \
+  -d $(ros2 pkg prefix nav2_bringup)/share/nav2_bringup/rviz/nav2_default_view.rviz
+
 # Détection de marqueurs ArUco (simulation)
 ros2 launch aruco_pose_estimation aruco_pose_estimation.launch.py sim:=true
 
