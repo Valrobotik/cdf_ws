@@ -131,6 +131,9 @@ ros2 launch bnav nav.launch.py sim:=true mission:=box \
 ros2 launch bnav nav.launch.py sim:=false
 ros2 launch bnav nav.launch.py sim:=false mission:=box
 
+# Navigation avec stub vacuum
+ros2 launch bnav nav.launch.py sim:=false mission:=box rviz:=false vacuum_stub:=true
+
 # Nav2 rviz
 ros2 run rviz2 rviz2 \
   -d $(ros2 pkg prefix nav2_bringup)/share/nav2_bringup/rviz/nav2_default_view.rviz

@@ -30,6 +30,7 @@ install(PROGRAMS
   scripts/box_obstacles_node.py
   scripts/dynamic_footprint_node.py
   scripts/bt_timing.py
+  scripts/vacuum_stub.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

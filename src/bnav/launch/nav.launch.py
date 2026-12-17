@@ -17,6 +17,7 @@ def generate_launch_description():
     drop_locations = LaunchConfiguration('drop_locations')
     keepout_mask = LaunchConfiguration('keepout_mask')
     start_mission = LaunchConfiguration('start_mission')
+    vacuum_stub = LaunchConfiguration('vacuum_stub')
 
     nav2_bringup_share = FindPackageShare('nav2_bringup')
     default_params_file = PathJoinSubstitution(
@@ -54,6 +55,9 @@ def generate_launch_description():
             'mission', default_value='alternate',
             choices=['alternate', 'box', 'none'],
             description='Mission to run after Nav2 starts'),
+        DeclareLaunchArgument(
+            'vacuum_stub', default_value='false',
+            description='Start a test-only /vacuum/front stub (no real suction)'),
         DeclareLaunchArgument(
             'start_mission', default_value='true',
             description='Launch the mission runner (disabled when an external '
@@ -106,6 +110,14 @@ def generate_launch_description():
         ),
         # Started after the readiness chain (sim_bringup starts it from the
         # supervisor); no fixed delay is used.
+        Node(
+            package='bnav',
+            executable='vacuum_stub.py',
+            name='vacuum_stub',
+            output='screen',
+            condition=IfCondition(vacuum_stub),
+            parameters=[{'use_sim_time': sim}],
+        ),
         Node(
             package='bnav',
             executable='alternate_goals_mission',
