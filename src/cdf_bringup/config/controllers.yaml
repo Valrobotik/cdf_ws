@@ -16,7 +16,7 @@ mecanum_drive_controller:
     kinematics:
       base_frame_offset: {x: 0.0, y: 0.0, theta: 0.0}
       wheels_radius: 0.052
-      sum_of_robot_center_projection_on_X_Y_axis: 0.192   # lx + ly = 0.108 + 0.084
+      sum_of_robot_center_projection_on_X_Y_axis: 0.228   # lx + ly = 0.108 + 0.120
     base_frame_id: base_link
     odom_frame_id: odom
     enable_odom_tf: true

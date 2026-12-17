@@ -21,16 +21,16 @@ def polygon(points):
     return msg
 
 
-BASE_INFLATION_RADIUS = 0.21
+BASE_INFLATION_RADIUS = 0.23
 HELD_INFLATION_RADIUS = 0.33
 
 BASE_FOOTPRINT = polygon([
     # Chassis plus wheels and the front suction cup: full body width, not a
     # pointed nose that only lets the front enter inflated cells.
-    (0.175, 0.104),
-    (0.175, -0.104),
-    (-0.160, -0.104),
-    (-0.160, 0.104),
+    (0.175, 0.140),
+    (0.175, -0.140),
+    (-0.160, -0.140),
+    (-0.160, 0.140),
 ])
 
 # Robot body plus the 320 x 110 mm cardboard held across the front. Only the
@@ -39,10 +39,10 @@ HELD_FOOTPRINT = polygon([
     (0.270, 0.160),
     (0.270, -0.160),
     (0.160, -0.160),
-    (0.160, -0.104),
-    (-0.160, -0.104),
-    (-0.160, 0.104),
-    (0.160, 0.104),
+    (0.160, -0.140),
+    (-0.160, -0.140),
+    (-0.160, 0.140),
+    (0.160, 0.140),
     (0.160, 0.160),
 ])
 

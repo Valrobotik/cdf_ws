@@ -9,9 +9,9 @@
     <xacro:property name="wheel_link_diameter" value="0.104" />
     <xacro:property name="wheel_link_length" value="0.038" />
 
-    <!-- Distance between wheel centers, 216 mm (x, wheelbase) by 168 mm (y, track) -->
+    <!-- Distance between wheel centers, 216 mm (x, wheelbase) by 240 mm (y, track) -->
     <xacro:property name="wheel_base_x" value="0.216" />
-    <xacro:property name="wheel_track_y" value="0.168" />
+    <xacro:property name="wheel_track_y" value="0.240" />
 
     <!-- Axle height above the ground (wheels touch the ground).
          The axle sits at the chassis mid-height, so the chassis center is at this same height. -->
