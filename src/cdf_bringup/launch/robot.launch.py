@@ -34,6 +34,7 @@ def generate_launch_description():
             output='screen',
             parameters=[{
                 'robot_description': ParameterValue(urdf, value_type=str),
+                'publish_frequency': 20.0,
                 'use_sim_time': sim}],
         ),
         Node(
@@ -45,6 +46,7 @@ def generate_launch_description():
             condition=IfCondition(PythonExpression(["'", sim, "' == 'true'"])),
             parameters=[{
                 'robot_description': ParameterValue(urdf_cam, value_type=str),
+                'publish_frequency': 20.0,
                 'use_sim_time': sim}],
         ),
         Node(
