@@ -19,7 +19,7 @@ def generate_launch_description():
     default_keepout_mask_file = PathJoinSubstitution(
         [FindPackageShare('bnav'), 'maps', 'keepout_mask.yaml'])
 
-    remappings = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
+    remappings = []
 
     def nav_node(package, executable, name, extra_remappings=()):
         return Node(
