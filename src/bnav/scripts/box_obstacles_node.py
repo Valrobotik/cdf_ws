@@ -17,7 +17,7 @@ import math
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseArray, PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseArray, PoseStamped, PoseWithCovarianceStamped
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformException, TransformListener
 from std_msgs.msg import Bool
@@ -48,6 +48,9 @@ class BoxObstaclesNode(Node):
         self.robot_pose_topic = p("robot_pose_topic", "/pose").value
         self.robot_base_frame = p("robot_base_frame", "base_link").value
         self.attached_topic = p("attached_topic", "/vacuum/front/attached").value
+        self.selected_box_topic = p("selected_box_topic", "/box_mission/selected_box").value
+        self.selected_match_distance = p("selected_match_distance", 0.15).value
+        self.deposited_box_topic = p("deposited_box_topic", "/box_mission/deposited_box").value
         self.held_forward_min = p("held_forward_min", 0.08).value
         self.held_forward_max = p("held_forward_max", 0.42).value
         self.held_lateral_max = p("held_lateral_max", 0.12).value
@@ -70,6 +73,9 @@ class BoxObstaclesNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.attached = False
+        self.selected_pose = None
+        self.selected_relative = None
+        self.deposited_boxes = []
         self.held_filter = HeldBoxFilter(
             forward_min=self.held_forward_min,
             forward_max=self.held_forward_max,
@@ -87,6 +93,10 @@ class BoxObstaclesNode(Node):
         self.create_subscription(
             PoseWithCovarianceStamped, self.robot_pose_topic, self.on_robot_pose, 10)
         self.create_subscription(Bool, self.attached_topic, self.on_attached, 10)
+        self.create_subscription(
+            PoseStamped, self.selected_box_topic, self.on_selected_box, 10)
+        self.create_subscription(
+            PoseStamped, self.deposited_box_topic, self.on_deposited_box, 10)
         self.grid_pub = self.create_publisher(OccupancyGrid, self.grid_topic, latched)
         self.viz_pub = self.create_publisher(MarkerArray, self.viz_topic, 10)
         self.create_timer(1.0 / publish_rate, self.on_timer)
@@ -114,10 +124,22 @@ class BoxObstaclesNode(Node):
         self.robot_yaw = quaternion_to_yaw(msg.pose.pose.orientation)
         self.robot_pose_stamp = self.now_s()
 
+    def on_selected_box(self, msg):
+        self.selected_pose = msg.pose
+        self.selected_relative = None
+
+    def on_deposited_box(self, msg):
+        self.deposited_boxes.append(dict(
+            x=msg.pose.position.x, y=msg.pose.position.y,
+            yaw=2.0 * math.atan2(msg.pose.orientation.z, msg.pose.orientation.w),
+            hl=self.box_length / 2.0, hw=self.box_width / 2.0))
+
     def on_attached(self, msg):
         self.attached = msg.data
         if not self.attached:
             self.held_filter.reset()
+            self.selected_pose = None
+            self.selected_relative = None
 
     def on_timer(self):
         self.tracker.expire(self.now_s(), self.no_message_timeout)
@@ -138,6 +160,34 @@ class BoxObstaclesNode(Node):
                     f"map -> {self.robot_base_frame} unavailable: {exc}",
                     throttle_duration_sec=5.0)
 
+        # Remove the selected pickup box immediately after suction attaches,
+        # using its robot-relative pose. This does not depend on the box still
+        # being detected in the gripper and prevents the robot from treating
+        # the just-grasped box as an obstacle.
+        selected_removed = False
+        if (self.attached and self.selected_pose is not None and
+                self.robot_pose is not None and
+                self.now_s() - self.robot_pose_stamp < self.robot_pose_timeout):
+            if self.selected_relative is None:
+                c, s = math.cos(self.robot_yaw), math.sin(self.robot_yaw)
+                dx = self.selected_pose.position.x - self.robot_pose.x
+                dy = self.selected_pose.position.y - self.robot_pose.y
+                self.selected_relative = (
+                    c * dx + s * dy, -s * dx + c * dy)
+            forward, lateral = self.selected_relative
+            c, s = math.cos(self.robot_yaw), math.sin(self.robot_yaw)
+            px = self.robot_pose.x + c * forward - s * lateral
+            py = self.robot_pose.y + s * forward + c * lateral
+            kept = [
+                b for b in boxes
+                if math.hypot(b["x"] - px, b["y"] - py) > self.selected_match_distance]
+            selected_removed = len(kept) != len(boxes)
+            boxes = kept
+            if selected_removed:
+                self.get_logger().info(
+                    "Excluding selected pickup box from /box_map",
+                    throttle_duration_sec=1.0)
+
         # Remove the carried stack while keeping every other box as an
         # obstacle. The filter also latches its robot-relative position so a
         # brief ArUco miss does not republish the box.
@@ -149,10 +199,14 @@ class BoxObstaclesNode(Node):
                 self.get_logger().info(
                     f"Excluding {len(held_indices)} carried box(es) from /box_map",
                     throttle_duration_sec=1.0)
-            else:
+            elif not selected_removed:
                 self.get_logger().warning(
                     "Vacuum attached but no box found in the gripper zone",
                     throttle_duration_sec=2.0)
+
+        # A deposited box is a real, persistent obstacle even after its tag
+        # stops being detected. Keep it in the obstacle map for navigation.
+        boxes = list(boxes) + list(self.deposited_boxes)
 
         if self.base_map is None:
             self.get_logger().warning(f"waiting for {self.base_map_topic}", throttle_duration_sec=5.0)

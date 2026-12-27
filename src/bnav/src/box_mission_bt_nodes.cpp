@@ -15,6 +15,7 @@
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
+#include "nav_msgs/msg/occupancy_grid.hpp"
 #include "nav2_behavior_tree/bt_service_node.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -29,6 +30,63 @@
 
 namespace
 {
+
+// Live view of the global costmap used by the goal selectors.  The costmap
+// topic is written by Nav2; a goal cell with lethal cost cannot be planned to
+// (the planner reports "Goal was in lethal cost").
+class CostmapCache
+{
+public:
+  explicit CostmapCache(const rclcpp::Node::SharedPtr & node)
+  {
+    sub_ = node->create_subscription<nav_msgs::msg::OccupancyGrid>(
+      "/global_costmap/costmap", rclcpp::QoS(1).transient_local(),
+      [this](const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        grid_ = *msg;
+        have_ = true;
+      });
+  }
+
+  // Published Nav2 cost in the 0..100 occupancy scale; -1/out-of-map is
+  // reported as lethal.
+  int cost_at(double x, double y) const
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!have_ || grid_.info.resolution <= 0.0f) {
+      return 0;
+    }
+    const auto & info = grid_.info;
+    const double fx = (x - info.origin.position.x) / info.resolution;
+    const double fy = (y - info.origin.position.y) / info.resolution;
+    if (fx < 0.0 || fy < 0.0 ||
+      fx >= static_cast<double>(info.width) ||
+      fy >= static_cast<double>(info.height))
+    {
+      return 100;
+    }
+    const size_t mx = static_cast<size_t>(std::floor(fx));
+    const size_t my = static_cast<size_t>(std::floor(fy));
+    const size_t index = my * static_cast<size_t>(info.width) + mx;
+    if (index >= grid_.data.size()) {
+      return 100;
+    }
+    const int value = grid_.data[index];
+    return value < 0 ? 100 : value;
+  }
+
+  bool is_lethal(double x, double y) const
+  {
+    return cost_at(x, y) >= 99;
+  }
+
+private:
+  std::shared_ptr<rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>> sub_;
+  mutable std::mutex mutex_;
+  nav_msgs::msg::OccupancyGrid grid_;
+  bool have_{false};
+};
+
 
 struct DropLocation
 {
@@ -46,7 +104,7 @@ struct DropConfig
 // Fixed geometry of this robot and its play area. Keeping these here avoids
 // repeating constants as BehaviorTree ports.
 constexpr double kApproachOffset = 0.225;   // box centre -> touch pose distance
-constexpr double kPreGraspDistance = 0.10;  // stand-off before the touch pose
+constexpr double kPreGraspDistance = 0.20;  // stand-off before the touch pose
 constexpr double kAttemptTolerance = 0.08;  // same box if within this distance
 constexpr double kDropClearance = 0.25;     // box is at a deposit if closer than this
 constexpr double kDropRobotOffset = 0.215;  // box centre -> robot base offset
@@ -105,6 +163,15 @@ public:
         boxes_ = *msg;
         boxes_cv_.notify_all();
       });
+    costmap_ = std::make_shared<CostmapCache>(sub_node_);
+    selected_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>(
+      "/box_mission/selected_box", 10);
+    deposited_sub_ = sub_node_->create_subscription<geometry_msgs::msg::PoseStamped>(
+      "/box_mission/deposited_box", 10,
+      [this](const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(deposited_mutex_);
+        deposited_.push_back(*msg);
+      });
     sub_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     sub_executor_->add_node(sub_node_);
     sub_thread_ = std::thread([this]() {sub_executor_->spin();});
@@ -128,6 +195,7 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch_alternate"),
       BT::OutputPort<bool>("has_alternate", "opposite side is on the table"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("box_target"),
     };
   }
 
@@ -150,8 +218,8 @@ public:
     std::string drop_spec;
     getInput("drop_config", drop_spec);
     const auto drop_config = parse_drop_config(drop_spec);
-    constexpr const char * map_frame = "map";    // navigation/costmap frame
-    constexpr const char * table_frame = "table";  // frame of the table area
+    constexpr const char * map_frame = "map";
+    constexpr const char * table_frame = "table";
 
     geometry_msgs::msg::PoseStamped center_table;
     center_table.header.frame_id = table_frame;
@@ -193,9 +261,40 @@ public:
       }
     }
 
+    double robot_x = 0.0;
+    double robot_y = 0.0;
+    bool robot_known = false;
+    try {
+      const auto robot = tf_buffer_->lookupTransform(
+        map_frame, "base_link", tf2::TimePointZero);
+      robot_x = robot.transform.translation.x;
+      robot_y = robot.transform.translation.y;
+      robot_known = true;
+    } catch (const tf2::TransformException &) {
+      // Nearest-box ordering is optional.
+    }
+
+    std::vector<geometry_msgs::msg::PoseStamped> deposited;
+    {
+      std::lock_guard<std::mutex> lock(deposited_mutex_);
+      deposited = deposited_;
+    }
+    constexpr double kDepositedClearance = 0.40;
+    const auto near_deposited = [&](const geometry_msgs::msg::PoseStamped & p) {
+        for (const auto & d : deposited) {
+          if (std::hypot(
+              p.pose.position.x - d.pose.position.x,
+              p.pose.position.y - d.pose.position.y) < kDepositedClearance)
+          {
+            return true;
+          }
+        }
+        return false;
+      };
+
     const std::string source_frame =
       boxes.header.frame_id.empty() ? map_frame : boxes.header.frame_id;
-
+    std::vector<geometry_msgs::msg::PoseStamped> ordered_boxes;
     for (const auto & box : boxes.poses) {
       geometry_msgs::msg::PoseStamped box_map;
       box_map.header.frame_id = source_frame;
@@ -220,7 +319,6 @@ public:
       if (at_deposit) {
         continue;
       }
-
       bool attempted = false;
       for (const auto & p : attempted_) {
         if (std::hypot(box_map.pose.position.x - p.first,
@@ -230,18 +328,39 @@ public:
           break;
         }
       }
-      if (attempted) {
-        continue;
+      if (!attempted) {
+        ordered_boxes.push_back(box_map);
       }
+    }
 
-      // The box long axis is local x.  Pick the long side facing the
-      // table centre, then put the robot in front of that side.
+    if (ordered_boxes.empty()) {
+      RCLCPP_WARN(node_->get_logger(), "All detected boxes have been attempted");
+      return BT::NodeStatus::FAILURE;
+    }
+    if (robot_known) {
+      std::sort(ordered_boxes.begin(), ordered_boxes.end(),
+        [robot_x, robot_y](const geometry_msgs::msg::PoseStamped & a,
+        const geometry_msgs::msg::PoseStamped & b) {
+          return std::hypot(a.pose.position.x - robot_x, a.pose.position.y - robot_y) <
+                 std::hypot(b.pose.position.x - robot_x, b.pose.position.y - robot_y);
+        });
+    }
+    const auto in_table = [](const geometry_msgs::msg::PoseStamped & pose) {
+        return pose.pose.position.x >= kTableXMin &&
+               pose.pose.position.x <= kTableXMax &&
+               pose.pose.position.y >= kTableYMin &&
+               pose.pose.position.y <= kTableYMax;
+      };
+
+    for (const auto & box_map : ordered_boxes) {
+      // The box long axis is local x.  Pick the long side facing the table
+      // centre, then put the robot in front of that side.
       const double box_yaw = tf2::getYaw(box_map.pose.orientation);
       const double ux = std::cos(box_yaw);
       const double uy = std::sin(box_yaw);
       double nx = -uy;
       double ny = ux;
-      double side = (center_map.pose.position.x - box_map.pose.position.x) * nx +
+      const double side = (center_map.pose.position.x - box_map.pose.position.x) * nx +
         (center_map.pose.position.y - box_map.pose.position.y) * ny;
       if (side < 0.0) {
         nx = -nx;
@@ -270,36 +389,72 @@ public:
 
       const auto touch = make_touch(nx, ny);
       auto approach = make_approach(touch, nx, ny);
-      auto touch_alternate = make_touch(-nx, -ny);
+      const auto touch_alternate = make_touch(-nx, -ny);
       auto approach_alternate = make_approach(touch_alternate, -nx, -ny);
-      bool has_alternate = true;
 
-      // Do not send the robot to an opposite side that lies outside the
-      // playable table. Repeating the primary is faster than driving to a
-      // pose the global planner can never reach.
-      if (approach_alternate.pose.position.x < kTableXMin ||
-        approach_alternate.pose.position.x > kTableXMax ||
-        approach_alternate.pose.position.y < kTableYMin ||
-        approach_alternate.pose.position.y > kTableYMax)
-      {
-        approach_alternate = approach;
-        touch_alternate = touch;
-        has_alternate = false;
+      const auto side_ok = [&](const geometry_msgs::msg::PoseStamped & a,
+        const geometry_msgs::msg::PoseStamped & t) {
+          return in_table(a) && in_table(t) &&
+                 !near_deposited(a) && !near_deposited(t) &&
+                 !costmap_->is_lethal(a.pose.position.x, a.pose.position.y);
+        };
+      bool primary_ok = side_ok(approach, touch);
+      bool alternate_ok = side_ok(approach_alternate, touch_alternate);
+
+      if (!primary_ok && !alternate_ok) {
+        attempted_.emplace_back(box_map.pose.position.x, box_map.pose.position.y);
+        RCLCPP_INFO_THROTTLE(
+          node_->get_logger(), *node_->get_clock(), 1000,
+          "Skipping box at %.3f, %.3f: no approach free in the global costmap",
+          box_map.pose.position.x, box_map.pose.position.y);
+        continue;
+      }
+
+      bool use_alternate = !primary_ok;
+      if (primary_ok && alternate_ok && robot_known) {
+        const double dp = std::hypot(
+          approach.pose.position.x - robot_x, approach.pose.position.y - robot_y);
+        const double da = std::hypot(
+          approach_alternate.pose.position.x - robot_x,
+          approach_alternate.pose.position.y - robot_y);
+        use_alternate = da < dp;
+      }
+
+      geometry_msgs::msg::PoseStamped chosen_approach = use_alternate ?
+        approach_alternate : approach;
+      geometry_msgs::msg::PoseStamped chosen_touch = use_alternate ?
+        touch_alternate : touch;
+      geometry_msgs::msg::PoseStamped other_approach = use_alternate ?
+        approach : approach_alternate;
+      geometry_msgs::msg::PoseStamped other_touch = use_alternate ?
+        touch : touch_alternate;
+      const bool other_ok = use_alternate ? primary_ok : alternate_ok;
+      if (!other_ok) {
+        other_approach = chosen_approach;
+        other_touch = chosen_touch;
       }
 
       attempted_.emplace_back(box_map.pose.position.x, box_map.pose.position.y);
+      if (selected_pub_) {
+        geometry_msgs::msg::PoseStamped selected;
+        selected.header = box_map.header;
+        selected.pose = box_map.pose;
+        selected_pub_->publish(selected);
+      }
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected box at %.3f, %.3f; primary pre-grasp %.3f, %.3f; "
-        "alternate pre-grasp %.3f, %.3f",
+        "alternate pre-grasp %.3f, %.3f (costmap ok=%d)",
         box_map.pose.position.x, box_map.pose.position.y,
-        approach.pose.position.x, approach.pose.position.y,
-        approach_alternate.pose.position.x, approach_alternate.pose.position.y);
-      setOutput("approach", approach);
-      setOutput("touch", touch);
-      setOutput("approach_alternate", approach_alternate);
-      setOutput("touch_alternate", touch_alternate);
-      setOutput("has_alternate", has_alternate);
+        chosen_approach.pose.position.x, chosen_approach.pose.position.y,
+        other_approach.pose.position.x, other_approach.pose.position.y,
+        other_ok ? 1 : 0);
+      setOutput("approach", chosen_approach);
+      setOutput("touch", chosen_touch);
+      setOutput("approach_alternate", other_approach);
+      setOutput("touch_alternate", other_touch);
+      setOutput("has_alternate", other_ok);
+      setOutput("box_target", box_map);
       return BT::NodeStatus::SUCCESS;
     }
 
@@ -313,6 +468,11 @@ private:
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   std::shared_ptr<rclcpp::Subscription<geometry_msgs::msg::PoseArray>> boxes_sub_;
+  std::shared_ptr<CostmapCache> costmap_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr selected_pub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr deposited_sub_;
+  std::mutex deposited_mutex_;
+  std::vector<geometry_msgs::msg::PoseStamped> deposited_;
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sub_executor_;
   std::thread sub_thread_;
   std::mutex mutex_;
@@ -337,6 +497,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         boxes_ = *msg;
       });
+    costmap_ = std::make_shared<CostmapCache>(sub_node_);
     sub_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
     sub_executor_->add_node(sub_node_);
     sub_thread_ = std::thread([this]() {sub_executor_->spin();});
@@ -359,6 +520,7 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre_alternate"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_box"),
     };
   }
 
@@ -453,7 +615,8 @@ public:
         target.header.frame_id = drop_frame;
         target.pose.position.x = locations[i].x;
         target.pose.position.y = locations[i].y;
-        target.pose.orientation.w = 1.0;
+        target.pose.orientation.z = std::sin(yaw / 2.0);
+        target.pose.orientation.w = std::cos(yaw / 2.0);
         target_map = tf_buffer_->transform(target, map_frame);
       } catch (const tf2::TransformException &) {
         continue;
@@ -467,6 +630,9 @@ public:
             std::min(y - kTableYMin, kTableYMax - y)) - kDropFootprintRadius;
         };
       const auto is_occupied = [&](const geometry_msgs::msg::PoseStamped & pose) {
+          if (costmap_->is_lethal(pose.pose.position.x, pose.pose.position.y)) {
+            return true;
+          }
           for (const auto & box : boxes_map) {
             // The box at the target is the one being placed, not a third-party
             // obstacle. Ignoring it lets the selector use the clear side.
@@ -521,6 +687,7 @@ public:
       setOutput("drop_alternate", drop_alternate_map);
       setOutput("drop_pre", drop_pre_map);
       setOutput("drop_pre_alternate", drop_pre_alternate_map);
+      setOutput("drop_box", target_map);
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
@@ -546,6 +713,7 @@ private:
   std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sub_executor_;
   std::thread sub_thread_;
   std::mutex mutex_;
+  std::shared_ptr<CostmapCache> costmap_;
   geometry_msgs::msg::PoseArray boxes_;
   std::vector<size_t> used_;
 };
@@ -681,9 +849,9 @@ public:
     geometry_msgs::msg::TwistStamped cmd;
     cmd.header.stamp = node_->now();
     cmd.header.frame_id = "base_link";
-    cmd.twist.linear.x = std::clamp(1.5 * ex, -0.20, 0.20);
-    cmd.twist.linear.y = std::clamp(1.5 * ey, -0.20, 0.20);
-    cmd.twist.angular.z = std::clamp(1.5 * eyaw, -0.7, 0.7);
+    cmd.twist.linear.x = std::clamp(1.5 * ex, -0.28, 0.28);
+    cmd.twist.linear.y = std::clamp(1.5 * ey, -0.28, 0.28);
+    cmd.twist.angular.z = std::clamp(1.5 * eyaw, -0.9, 0.9);
     cmd_pub_->publish(cmd);
     return BT::NodeStatus::RUNNING;
   }
@@ -744,6 +912,7 @@ public:
       BT::InputPort<double>("offset", 0.225, "box centre ahead of base_link"),
       BT::InputPort<double>("tolerance", 0.015, "lateral tolerance"),
       BT::InputPort<double>("timeout", 5.0, "seconds"),
+      BT::InputPort<geometry_msgs::msg::PoseStamped>("box", "selected box fallback"),
     };
   }
 
@@ -752,6 +921,7 @@ public:
     getInput("offset", offset_);
     getInput("tolerance", tolerance_);
     getInput("timeout", timeout_);
+    target_valid_ = getInput("box", target_).has_value();
     start_ = std::chrono::steady_clock::now();
     return BT::NodeStatus::RUNNING;
   }
@@ -765,7 +935,7 @@ public:
       RCLCPP_WARN(node_->get_logger(), "CenterGrasp timeout");
       return BT::NodeStatus::FAILURE;
     }
-    if (!pose_valid_ || boxes_.poses.empty()) {
+    if (!pose_valid_) {
       return BT::NodeStatus::RUNNING;
     }
 
@@ -782,9 +952,20 @@ public:
       }
     }
     if (best > 0.10) {
-      stop();
-      RCLCPP_WARN(node_->get_logger(), "CenterGrasp found no box near gripper");
-      return BT::NodeStatus::FAILURE;
+      if (target_valid_) {
+        // The near-field tag can disappear once the camera is close. Fall
+        // back to the selected box pose so the final alignment does not
+        // blindly drive into the box.
+        best_pose = target_.pose;
+        best = std::hypot(
+          best_pose.position.x - ex, best_pose.position.y - ey);
+      } else if (boxes_.poses.empty()) {
+        return BT::NodeStatus::RUNNING;
+      } else {
+        stop();
+        RCLCPP_WARN(node_->get_logger(), "CenterGrasp found no box near gripper");
+        return BT::NodeStatus::FAILURE;
+      }
     }
 
     const double dx = best_pose.position.x - pose_.position.x;
@@ -827,7 +1008,9 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseArray>::SharedPtr boxes_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
   geometry_msgs::msg::PoseArray boxes_;
+  geometry_msgs::msg::PoseStamped target_;
   geometry_msgs::msg::Pose pose_;
+  bool target_valid_{false};
   bool pose_valid_{false};
   double offset_{0.225};
   double tolerance_{0.015};
@@ -842,17 +1025,27 @@ public:
   : BT::SyncActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    deposited_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>(
+      "/box_mission/deposited_box", 10);
   }
 
   static BT::PortsList providedPorts()
   {
-    return {BT::BidirectionalPort<int>("drop_count", 0, "successful drops")};
+    return {
+      BT::BidirectionalPort<int>("drop_count", 0, "successful drops"),
+      BT::InputPort<geometry_msgs::msg::PoseStamped>("drop_box"),
+    };
   }
 
   BT::NodeStatus tick() override
   {
     int count = 0;
     getInput("drop_count", count);
+    geometry_msgs::msg::PoseStamped placed;
+    if (getInput("drop_box", placed) && deposited_pub_) {
+      placed.header.stamp = node_->now();
+      deposited_pub_->publish(placed);
+    }
     setOutput("drop_count", count + 1);
     RCLCPP_INFO(node_->get_logger(), "Deposit %d completed", count + 1);
     return BT::NodeStatus::SUCCESS;
@@ -860,6 +1053,7 @@ public:
 
 private:
   nav2::LifecycleNode::SharedPtr node_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr deposited_pub_;
 };
 
 class HasAlternate : public BT::ConditionNode

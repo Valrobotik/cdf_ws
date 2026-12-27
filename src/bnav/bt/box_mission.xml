@@ -11,6 +11,7 @@
               approach_alternate="{approach_alternate}"
               touch_alternate="{touch_alternate}"
               has_alternate="{has_alternate}"
+              box_target="{box_target}"
               drop_config="{drop_locations}"/>
 
           <Fallback name="BoxApproach">
@@ -20,7 +21,7 @@
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"/>
+              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5" box="{box_target}"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
             <Sequence>
@@ -34,7 +35,7 @@
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"/>
+              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5" box="{box_target}"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
             <Sequence>
@@ -43,13 +44,19 @@
               <DriveToGoal goal="{approach}" timeout="25.0" tolerance="0.06" max_distance="1.0" min_margin="0.04"/>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"/>
+              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5" box="{box_target}"/>
               <Grab enable="true" service_name="/vacuum/front"/>
             </Sequence>
           </Fallback>
 
+          <!-- Clear the pickup stack before planning to the drop.  Without
+               this the start pose can remain inside the inflated costmap of
+               the stack just grasped. -->
+          <BackUp backup_dist="0.10" backup_speed="0.20"
+              time_allowance="10.0" disable_collision_checks="true"/>
+
           <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
-              drop_config="{drop_locations}"/>
+              drop_box="{drop_box}" drop_config="{drop_locations}"/>
           <Fallback name="DropNavigation">
             <Timeout msec="30000">
               <NavigateToPose goal="{drop}"/>
@@ -62,9 +69,11 @@
             <DriveToGoal goal="{drop}" timeout="30.0" tolerance="0.08"
                 max_distance="1.2" yaw_tolerance="0.05"/>
           </Fallback>
+          <DriveToGoal goal="{drop}" timeout="10.0" tolerance="0.05"
+              max_distance="0.40" yaw_tolerance="0.05"/>
           <Grab enable="false" service_name="/vacuum/front"/>
-          <CountDrop drop_count="{drop_count}"/>
-          <BackUp backup_dist="0.05" backup_speed="0.08"
+          <CountDrop drop_count="{drop_count}" drop_box="{drop_box}"/>
+          <BackUp backup_dist="0.20" backup_speed="0.25"
               time_allowance="10.0" disable_collision_checks="true"/>
         </Sequence>
         </RetryUntilSuccessful>

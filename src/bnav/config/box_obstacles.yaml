@@ -11,6 +11,9 @@
         robot_pose_topic: /pose        # ArUco robot pose fallback
         robot_base_frame: base_link    # TF fallback for the robot pose
         attached_topic: /vacuum/front/attached
+        selected_box_topic: /box_mission/selected_box
+        selected_match_distance: 0.15
+        deposited_box_topic: /box_mission/deposited_box
         held_forward_min: 0.08        # m, gripper capture zone in base_link
         held_forward_max: 0.42
         held_lateral_max: 0.12
