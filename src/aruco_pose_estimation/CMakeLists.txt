@@ -27,6 +27,11 @@ ament_python_install_package(${PROJECT_NAME})
 # Install Python executables
 install(PROGRAMS
     scripts/aruco_node.py
+    scripts/aruco_detector.py
+    scripts/aruco_calibrator.py
+    scripts/aruco_boxes.py
+    scripts/aruco_robot.py
+    scripts/aruco_visualizer.py
     DESTINATION lib/${PROJECT_NAME}
 )
 
