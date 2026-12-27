@@ -85,6 +85,14 @@ def generate_launch_description():
             LogInfo(msg='Stack ready: starting the mission runner'),
             alternate_mission,
             box_mission,
+            Node(
+                package='rqt_image_view',
+                executable='rqt_image_view',
+                name='camera_view',
+                arguments=['/mcc/camera/image_raw'],
+                output='screen',
+                condition=IfCondition(image_view),
+            ),
         ]
 
     return LaunchDescription([
@@ -144,15 +152,6 @@ def generate_launch_description():
                 'rviz': 'false',
                 'autostart': 'false',
             }.items(),
-        ),
-
-        Node(
-            package='rqt_image_view',
-            executable='rqt_image_view',
-            name='camera_view',
-            arguments=['/mcc/camera/image_raw'],
-            output='screen',
-            condition=IfCondition(image_view),
         ),
 
         supervisor,

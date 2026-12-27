@@ -1,5 +1,6 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, RegisterEventHandler
+from launch.actions import (
+    DeclareLaunchArgument, IncludeLaunchDescription, RegisterEventHandler)
 from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (
@@ -39,8 +40,24 @@ def generate_launch_description():
                    '-r /mecanum_drive_controller/odometry:=/odom '
                    '-r /mecanum_drive_controller/tf_odometry:=/tf'])
 
-    # gz_ros2_control creates the controller_manager; start the mecanum
-    # controller once the broadcaster is active to avoid concurrent switches.
+    # Start the robot with the built-in ros_gz_sim create process and start
+    # the controller spawner when that process exits.  This is an event hook,
+    # not a fixed startup delay, and avoids a second custom readiness node.
+    spawn_robot = Node(
+        package='ros_gz_sim',
+        executable='create',
+        output='screen',
+        parameters=[{
+            'topic': 'robot_description',
+            'name': 'robot',
+        }],
+    )
+    spawn_broadcaster_after_robot = RegisterEventHandler(
+        OnProcessExit(
+            target_action=spawn_robot,
+            on_exit=[joint_state_broadcaster_spawner],
+        )
+    )
     spawn_mecanum_after_broadcaster = RegisterEventHandler(
         OnProcessExit(
             target_action=joint_state_broadcaster_spawner,
@@ -68,16 +85,7 @@ def generate_launch_description():
                 'on_exit_shutdown': 'True'
             }.items(),
         ),
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(
-            [PathJoinSubstitution([FindPackageShare('ros_gz_sim'),
-                                   'launch',
-                                   'gz_spawn_model.launch.py'])]),
-            launch_arguments=[
-                          ('topic', 'robot_description'),
-                          ('entity_name', 'robot'),
-            ]
-        ),
+        spawn_robot,
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
             [PathJoinSubstitution([FindPackageShare('ros_gz_sim'),
@@ -98,6 +106,6 @@ def generate_launch_description():
             parameters=[{'use_sim_time': True}],
         ),
 
-        joint_state_broadcaster_spawner,
+        spawn_broadcaster_after_robot,
         spawn_mecanum_after_broadcaster,
     ])
