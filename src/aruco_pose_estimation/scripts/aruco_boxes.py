@@ -30,6 +30,9 @@ class ArucoBoxes(LifecycleNode):
         self.declare_parameter('box_tag_min_normal_z', 0.8)
         self.declare_parameter('box_cluster_distance', 0.08)
         self.declare_parameter('box_tag_long_axis', 'x')
+        self.declare_parameter('min_track_frames', 3)
+        self.declare_parameter('track_match_distance', 0.06)
+        self.declare_parameter('track_timeout', 0.5)
 
         self.detected_markers_topic = str(
             self.get_parameter('detected_markers_topic').value)
@@ -44,6 +47,11 @@ class ArucoBoxes(LifecycleNode):
             self.get_parameter('box_cluster_distance').value)
         self.box_long_axis = {'x': 0, 'y': 1}[
             self.get_parameter('box_tag_long_axis').value]
+        self.min_track_frames = int(self.get_parameter('min_track_frames').value)
+        self.track_match_distance = float(
+            self.get_parameter('track_match_distance').value)
+        self.track_timeout = float(self.get_parameter('track_timeout').value)
+        self.tracks_ = []
 
         self._active = False
         self.boxes_pub = None
@@ -70,10 +78,12 @@ class ArucoBoxes(LifecycleNode):
 
     def on_deactivate(self, state):
         self._active = False
+        self.tracks_ = []
         return super().on_deactivate(state)
 
     def on_cleanup(self, state):
         self._active = False
+        self.tracks_ = []
         if self.boxes_pub is not None:
             self.destroy_publisher(self.boxes_pub)
             self.boxes_pub = None
@@ -106,6 +116,54 @@ class ArucoBoxes(LifecycleNode):
                    >= self.box_cluster_distance for other in merged):
                 merged.append(box)
         return merged
+
+    def _temporal_filter(self, boxes, stamp):
+        """Keep a box only after its centre is stable across frames."""
+        if not boxes.poses:
+            self.tracks_ = []
+            return boxes
+
+        now = stamp.sec + stamp.nanosec * 1e-9
+        if now <= 0.0:
+            now = self.get_clock().now().nanoseconds * 1e-9
+        matched = []
+        for box in boxes.poses:
+            best = None
+            best_d = self.track_match_distance
+            for track in self.tracks_:
+                d = math.hypot(
+                    box.position.x - track['x'], box.position.y - track['y'])
+                if d < best_d:
+                    best, best_d = track, d
+            if best is None:
+                best = {'x': box.position.x, 'y': box.position.y,
+                        'count': 0, 'sum_x': 0.0, 'sum_y': 0.0,
+                        'last': now, 'pose': box}
+                self.tracks_.append(best)
+            best['count'] += 1
+            best['sum_x'] += box.position.x
+            best['sum_y'] += box.position.y
+            best['x'] = best['sum_x'] / best['count']
+            best['y'] = best['sum_y'] / best['count']
+            best['last'] = now
+            best['pose'] = box
+            matched.append(best)
+
+        self.tracks_ = [
+            t for t in self.tracks_
+            if now - t['last'] <= self.track_timeout]
+        stable = PoseArray()
+        stable.header = boxes.header
+        for track in matched:
+            if track['count'] < self.min_track_frames:
+                continue
+            box = Pose()
+            box.position.x = track['x']
+            box.position.y = track['y']
+            box.position.z = track['pose'].position.z
+            box.orientation = track['pose'].orientation
+            stable.poses.append(box)
+        return stable
 
     def on_detections(self, detections):
         if not self._active:
@@ -146,6 +204,7 @@ class ArucoBoxes(LifecycleNode):
                 continue
             poses.append(box)
         boxes.poses = self._merge_duplicate_boxes(poses)
+        boxes = self._temporal_filter(boxes, detections.header.stamp)
         self.boxes_pub.publish(boxes)
 
 

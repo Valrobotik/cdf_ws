@@ -60,7 +60,8 @@ def generate_launch_description():
     boxes_keys = [
         'detected_markers_topic', 'boxes_topic', 'map_frame', 'box_marker_ids',
         'box_tag_to_center', 'box_tag_min_normal_z', 'box_cluster_distance',
-        'box_tag_long_axis',
+        'box_tag_long_axis', 'min_track_frames',
+        'track_match_distance', 'track_timeout',
     ]
     robot_keys = [
         'detected_markers_topic', 'map_frame', 'robot_tag_id', 'robot_tag_frame',
