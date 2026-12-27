@@ -6,7 +6,6 @@
 # Python imports
 import numpy as np
 import cv2
-import tf_transformations
 
 # ROS2 imports
 from rclpy.impl import rcutils_logger
@@ -115,47 +114,67 @@ def pose_estimation(rgb_frame: np.array, depth_frame: np.array, aruco_detector: 
     return frame_processed, pose_array, markers
 
 
+_MARKER_POINT_CACHE = {}
+
+
+def _quaternion_from_rotation(rotation):
+    """Rotation matrix -> normalized (x, y, z, w) quaternion."""
+    m = rotation
+    trace = m[0, 0] + m[1, 1] + m[2, 2]
+    if trace > 0.0:
+        s = np.sqrt(trace + 1.0) * 2.0
+        w = 0.25 * s
+        x = (m[2, 1] - m[1, 2]) / s
+        y = (m[0, 2] - m[2, 0]) / s
+        z = (m[1, 0] - m[0, 1]) / s
+    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+        s = np.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2]) * 2.0
+        w = (m[2, 1] - m[1, 2]) / s
+        x = 0.25 * s
+        y = (m[0, 1] + m[1, 0]) / s
+        z = (m[0, 2] + m[2, 0]) / s
+    elif m[1, 1] > m[2, 2]:
+        s = np.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2]) * 2.0
+        w = (m[0, 2] - m[2, 0]) / s
+        x = (m[0, 1] + m[1, 0]) / s
+        y = 0.25 * s
+        z = (m[1, 2] + m[2, 1]) / s
+    else:
+        s = np.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1]) * 2.0
+        w = (m[1, 0] - m[0, 1]) / s
+        x = (m[0, 2] + m[2, 0]) / s
+        y = (m[1, 2] + m[2, 1]) / s
+        z = 0.25 * s
+    q = np.array([x, y, z, w], dtype=np.float64)
+    norm = np.linalg.norm(q)
+    return q / norm if norm > 1e-12 else np.array([0.0, 0.0, 0.0, 1.0])
+
+
 def my_estimatePoseSingleMarkers(corners, marker_size, camera_matrix, distortion) -> tuple[np.array, np.array, np.array]:
-    '''
-    This will estimate the rvec and tvec for each of the marker corners detected by:
-       corners, ids, rejectedImgPoints = detector.detectMarkers(image)
+    """Estimate marker pose using the cached IPPE-square object points."""
+    marker_points = _MARKER_POINT_CACHE.get(float(marker_size))
+    if marker_points is None:
+        marker_points = np.array([
+            [-marker_size / 2.0, marker_size / 2.0, 0.0],
+            [marker_size / 2.0, marker_size / 2.0, 0.0],
+            [marker_size / 2.0, -marker_size / 2.0, 0.0],
+            [-marker_size / 2.0, -marker_size / 2.0, 0.0]], dtype=np.float32)
+        _MARKER_POINT_CACHE[float(marker_size)] = marker_points
 
-    corners - is an array of detected corners for each detected marker in the image
-    marker_size - is the size of the detected markers in meters
-    mtx - is the camera intrinsic matrix
-    distortion - is the camera distortion matrix
-    RETURN list of rvecs, tvecs, and trash (so that it corresponds to the old estimatePoseSingleMarkers())
-    '''
-    marker_points = np.array([[-marker_size / 2.0, marker_size / 2.0, 0],
-                              [marker_size / 2.0, marker_size / 2.0, 0],
-                              [marker_size / 2.0, -marker_size / 2.0, 0],
-                              [-marker_size / 2.0, -marker_size / 2.0, 0]], dtype=np.float32)
-
-    # solvePnP returns the rotation and translation vectors
-    retval, rvec, tvec = cv2.solvePnP(objectPoints=marker_points, imagePoints=corners,
-                                        cameraMatrix=camera_matrix, distCoeffs=distortion, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+    retval, rvec, tvec = cv2.solvePnP(
+        objectPoints=marker_points, imagePoints=corners,
+        cameraMatrix=camera_matrix, distCoeffs=distortion,
+        flags=cv2.SOLVEPNP_IPPE_SQUARE)
     if not retval:
         return None, None, None
     rvec = rvec.reshape(3, 1)
     tvec = tvec.reshape(3, 1)
-       
-    rot, jacobian = cv2.Rodrigues(rvec)
-    if not np.isfinite(rot).all():
+    rotation, _ = cv2.Rodrigues(rvec)
+    if not np.isfinite(rotation).all():
         return None, None, None
-    rot_matrix = np.eye(4, dtype=np.float64)
-    rot_matrix[0:3, 0:3] = rot
-
-    # det = np.linalg.det(rot_matrix[0:3, 0:3])
-    # if not np.isfinite(det) or abs(det - 1.0) > 0.01:
-    #     return None, None, None
-
-    # convert rotation matrix to quaternion
-    quaternion = tf_transformations.quaternion_from_matrix(rot_matrix)
-    norm_quat = np.linalg.norm(quaternion)
-    # if not np.isfinite(norm_quat) or norm_quat < 1e-6:
-    #     return None, None, None
-    quaternion = quaternion / norm_quat
-
+    quaternion = _quaternion_from_rotation(rotation)
+    if not np.isfinite(quaternion).all():
+        return None, None, None
     return tvec, rvec, quaternion
 
 

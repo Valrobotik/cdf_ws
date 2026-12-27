@@ -45,11 +45,14 @@ def generate_launch_description():
     detected_markers_topic = LaunchConfiguration('detected_markers_topic')
     markers_visualization_topic = LaunchConfiguration('markers_visualization_topic')
     output_image_topic = LaunchConfiguration('output_image_topic')
+    detection_max_width = LaunchConfiguration('detection_max_width')
+    detection_adaptive_thresh_max = LaunchConfiguration('detection_adaptive_thresh_max')
 
     detector_keys = [
         'marker_size', 'aruco_dictionary_id', 'use_depth_input', 'image_topic',
         'depth_image_topic', 'camera_info_topic', 'camera_frame',
-        'detected_markers_topic',
+        'detected_markers_topic', 'detection_max_width',
+        'detection_adaptive_thresh_max',
     ]
     calibrator_keys = [
         'detected_markers_topic', 'camera_info_topic', 'camera_frame', 'map_frame',
@@ -74,24 +77,25 @@ def generate_launch_description():
         'markers_visualization_topic', 'output_image_topic',
     ]
 
+    detector_parameters = _params_for(config, detector_keys, {
+        'marker_size': marker_size,
+        'aruco_dictionary_id': aruco_dictionary_id,
+        'use_depth_input': use_depth_input,
+        'image_topic': image_topic,
+        'depth_image_topic': depth_image_topic,
+        'camera_info_topic': camera_info_topic,
+        'camera_frame': camera_frame,
+        'detected_markers_topic': detected_markers_topic,
+        'detection_max_width': detection_max_width,
+        'detection_adaptive_thresh_max': detection_adaptive_thresh_max,
+        'use_sim_time': sim,
+    })
     detector = LifecycleNode(
         package='aruco_pose_estimation',
-        executable='aruco_detector.py',
+        executable='aruco_detector_cpp',
         name='aruco_detector',
         namespace='',
-        parameters=[
-            _params_for(config, detector_keys, {
-                'marker_size': marker_size,
-                'aruco_dictionary_id': aruco_dictionary_id,
-                'use_depth_input': use_depth_input,
-                'image_topic': image_topic,
-                'depth_image_topic': depth_image_topic,
-                'camera_info_topic': camera_info_topic,
-                'camera_frame': camera_frame,
-                'detected_markers_topic': detected_markers_topic,
-                'use_sim_time': sim,
-            }),
-        ],
+        parameters=[detector_parameters],
         output='screen',
         emulate_tty=True,
     )
@@ -222,6 +226,14 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'output_image_topic', default_value=config['output_image_topic'],
             description='Name of the topic to publish the annotated image'),
+        DeclareLaunchArgument(
+            'detection_max_width',
+            default_value=str(config['detection_max_width']),
+            description='Maximum width of the image passed to ArUco detection'),
+        DeclareLaunchArgument(
+            'detection_adaptive_thresh_max',
+            default_value=str(config['detection_adaptive_thresh_max']),
+            description='Maximum adaptive threshold window used by ArUco detection'),
         DeclareLaunchArgument(
             'sim', default_value='false',
             choices=['true', 'false', 'True', 'False'],

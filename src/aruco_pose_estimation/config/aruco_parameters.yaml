@@ -11,6 +11,8 @@
         camera_frame: camera_link_optical # Camera link frame of reference
         # Output topics
         detected_markers_topic: /aruco/markers # Output topic with detected markers (aruco poses + ids)
+        detection_max_width: 1920 # Cap the detector input width; corners are scaled back to full resolution
+        detection_adaptive_thresh_max: 13 # Max adaptive threshold window (lower is faster)
         markers_visualization_topic: /aruco/poses # Output topic with visualization of detected markers as pose array
         output_image_topic: /aruco/image # Output topic with visualization of detected markers drawn on image
 

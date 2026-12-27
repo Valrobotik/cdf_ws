@@ -20,14 +20,35 @@ find_package(rclpy REQUIRED)
 #find_package(cv_bridge REQUIRED)
 #find_package(tf_transformations REQUIRED)
 find_package(aruco_interfaces REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(cv_bridge REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc calib3d aruco)
+
+# C++ detector node
+add_executable(aruco_detector_cpp src/aruco_detector_cpp.cpp)
+target_compile_options(aruco_detector_cpp PRIVATE -O3)
+target_include_directories(aruco_detector_cpp PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(aruco_detector_cpp
+  rclcpp::rclcpp
+  rclcpp_lifecycle::rclcpp_lifecycle
+  sensor_msgs::sensor_msgs__rosidl_typesupport_cpp
+  geometry_msgs::geometry_msgs__rosidl_typesupport_cpp
+  cv_bridge::cv_bridge
+  aruco_interfaces::aruco_interfaces__rosidl_typesupport_cpp
+  ${OpenCV_LIBS})
 
 # Install Python modules
 ament_python_install_package(${PROJECT_NAME})
 
 # Install Python executables
+install(TARGETS aruco_detector_cpp
+    DESTINATION lib/${PROJECT_NAME}
+)
+
 install(PROGRAMS
-    scripts/aruco_node.py
-    scripts/aruco_detector.py
     scripts/aruco_calibrator.py
     scripts/aruco_boxes.py
     scripts/aruco_robot.py
