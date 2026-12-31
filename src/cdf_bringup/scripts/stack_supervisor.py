@@ -17,7 +17,8 @@ import time
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
-from rclpy.qos import qos_profile_default
+from rclpy.qos import (
+    DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_default)
 
 from nav2_msgs.action import (
     BackUp, ComputePathToPose, DriveOnHeading, FollowPath, Spin, Wait)
@@ -45,13 +46,20 @@ class StackSupervisor(Node):
 
         self.joint_state_seen = False
         self.odom_seen = False
+        # The ros2_control publishers are transient-local.  Request the same
+        # durability so a subscriber that appears during controller startup
+        # still receives their latched state.
+        sensor_qos = QoSProfile(
+            depth=10,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self._subscriptions = [
             self.create_subscription(
                 JointState, self.joint_state_topic, self._joint_state_cb,
-                qos_profile_default),
+                sensor_qos),
             self.create_subscription(
                 Odometry, self.odom_topic, self._odom_cb,
-                qos_profile_default),
+                sensor_qos),
         ]
 
         # Used to wait until the Nav2 servers are discoverable before
