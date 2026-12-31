@@ -32,6 +32,11 @@ install(PROGRAMS
   scripts/stack_supervisor.py
   DESTINATION lib/${PROJECT_NAME}
 )
+install(PROGRAMS
+  scripts/spawner_retry.sh
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME spawner_retry
+)
 
 install(CODE "
   file(REMOVE_RECURSE \"\${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}/model\")

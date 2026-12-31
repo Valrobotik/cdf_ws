@@ -196,6 +196,8 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch_alternate"),
       BT::OutputPort<bool>("has_alternate", "opposite side is on the table"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("box_target"),
+      BT::OutputPort<double>("held_forward", "default box-centre offset"),
+      BT::OutputPort<double>("held_lateral", "default box-centre offset"),
     };
   }
 
@@ -455,6 +457,10 @@ public:
       setOutput("touch_alternate", other_touch);
       setOutput("has_alternate", other_ok);
       setOutput("box_target", box_map);
+      // A successful CenterGrasp overwrites this with its live measurement.
+      // Keeping a sane default lets a direct Grab at the touch pose proceed.
+      setOutput("held_forward", kApproachOffset);
+      setOutput("held_lateral", 0.0);
       return BT::NodeStatus::SUCCESS;
     }
 
@@ -516,6 +522,10 @@ public:
     return {
       BT::InputPort<std::string>(
         "drop_config", "", "deposit frame and locations: frame;x,y,yaw;..."),
+      BT::InputPort<double>(
+        "held_forward", kDropRobotOffset, "picked box centre ahead of base_link"),
+      BT::InputPort<double>(
+        "held_lateral", 0.0, "picked box centre left of base_link"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre"),
@@ -528,6 +538,10 @@ public:
   {
     std::string spec;
     getInput("drop_config", spec);
+    double held_forward = kDropRobotOffset;
+    double held_lateral = 0.0;
+    getInput("held_forward", held_forward);
+    getInput("held_lateral", held_lateral);
     const auto drop_config = parse_drop_config(spec);
     const auto & locations = drop_config.locations;
     const std::string & drop_frame = drop_config.frame;
@@ -587,9 +601,11 @@ public:
       const auto robot_pose_for = [&](double heading, double extra) {
           geometry_msgs::msg::PoseStamped pose;
           pose.header.frame_id = drop_frame;
-          const double offset = kDropRobotOffset + extra;
-          pose.pose.position.x = locations[i].x - offset * std::cos(heading);
-          pose.pose.position.y = locations[i].y - offset * std::sin(heading);
+          const double forward = held_forward + extra;
+          pose.pose.position.x = locations[i].x -
+            (forward * std::cos(heading) - held_lateral * std::sin(heading));
+          pose.pose.position.y = locations[i].y -
+            (forward * std::sin(heading) + held_lateral * std::cos(heading));
           pose.pose.orientation.z = std::sin(heading / 2.0);
           pose.pose.orientation.w = std::cos(heading / 2.0);
           return pose;
@@ -691,12 +707,13 @@ public:
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
-        "primary yaw %.2f, alternate yaw %.2f; clearance %.2f/%.2f",
+        "primary yaw %.2f, alternate yaw %.2f; clearance %.2f/%.2f; "
+        "held fwd %.3f lat %.3f",
         i, locations[i].x, locations[i].y,
         drop_map.pose.position.x, drop_map.pose.position.y,
         tf2::getYaw(drop_map.pose.orientation),
         tf2::getYaw(drop_alternate_map.pose.orientation),
-        primary_clearance, alternate_clearance);
+        primary_clearance, alternate_clearance, held_forward, held_lateral);
       return BT::NodeStatus::SUCCESS;
     }
 
@@ -756,6 +773,8 @@ public:
         pose_ = msg->pose.pose;
         pose_valid_ = true;
       });
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
   }
 
   static BT::PortsList providedPorts()
@@ -788,6 +807,7 @@ public:
       return BT::NodeStatus::FAILURE;
     }
     start_ = std::chrono::steady_clock::now();
+    settle_started_ = false;
     RCLCPP_INFO(
       node_->get_logger(), "DriveToGoal start target %.2f, %.2f",
       goal_.pose.position.x, goal_.pose.position.y);
@@ -802,6 +822,16 @@ public:
       stop();
       RCLCPP_WARN(node_->get_logger(), "DriveToGoal timeout");
       return BT::NodeStatus::FAILURE;
+    }
+    try {
+      const auto tf = tf_buffer_->lookupTransform("map", "base_link", tf2::TimePointZero);
+      pose_.position.x = tf.transform.translation.x;
+      pose_.position.y = tf.transform.translation.y;
+      pose_.position.z = tf.transform.translation.z;
+      pose_.orientation = tf.transform.rotation;
+      pose_valid_ = true;
+    } catch (const tf2::TransformException &) {
+      // Keep the latest /pose fallback until TF is available.
     }
     if (!pose_valid_) {
       return BT::NodeStatus::RUNNING;
@@ -838,13 +868,33 @@ public:
     const double eyaw = std::remainder(
       tf2::getYaw(goal_.pose.orientation) - yaw, 2.0 * M_PI);
 
-    if (std::hypot(dx, dy) < tolerance_ && std::abs(eyaw) < 0.10) {
+    const bool in_goal =
+      std::hypot(dx, dy) < tolerance_ && std::abs(eyaw) < yaw_tolerance_;
+    if (in_goal) {
       stop();
+      // For the final drop alignment, require the pose to remain stable
+      // briefly.  The base can still be coasting/rotating after the last
+      // velocity command, and dropping during that spin skews the stack.
+      if (yaw_tolerance_ < 0.15) {
+        if (!settle_started_) {
+          settle_started_ = true;
+          settle_start_ = std::chrono::steady_clock::now();
+        } else if (std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - settle_start_).count() > 0.35)
+        {
+          RCLCPP_INFO(
+            node_->get_logger(), "DriveToGoal reached error %.3f, yaw %.3f",
+            std::hypot(dx, dy), eyaw);
+          return BT::NodeStatus::SUCCESS;
+        }
+        return BT::NodeStatus::RUNNING;
+      }
       RCLCPP_INFO(
         node_->get_logger(), "DriveToGoal reached error %.3f, yaw %.3f",
         std::hypot(dx, dy), eyaw);
       return BT::NodeStatus::SUCCESS;
     }
+    settle_started_ = false;
 
     geometry_msgs::msg::TwistStamped cmd;
     cmd.header.stamp = node_->now();
@@ -875,10 +925,14 @@ private:
   nav2::LifecycleNode::SharedPtr node_;
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   geometry_msgs::msg::PoseStamped goal_;
   geometry_msgs::msg::Pose pose_;
   bool pose_valid_{false};
   bool start_checked_{false};
+  bool settle_started_{false};
+  std::chrono::steady_clock::time_point settle_start_{};
   double timeout_{25.0};
   double tolerance_{0.08};
   double max_distance_{0.75};
@@ -904,6 +958,8 @@ public:
         pose_ = msg->pose.pose;
         pose_valid_ = true;
       });
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
   }
 
   static BT::PortsList providedPorts()
@@ -913,6 +969,8 @@ public:
       BT::InputPort<double>("tolerance", 0.015, "lateral tolerance"),
       BT::InputPort<double>("timeout", 5.0, "seconds"),
       BT::InputPort<geometry_msgs::msg::PoseStamped>("box", "selected box fallback"),
+      BT::OutputPort<double>("held_forward", "measured box centre ahead of base_link"),
+      BT::OutputPort<double>("held_lateral", "measured box centre left of base_link"),
     };
   }
 
@@ -934,6 +992,16 @@ public:
       stop();
       RCLCPP_WARN(node_->get_logger(), "CenterGrasp timeout");
       return BT::NodeStatus::FAILURE;
+    }
+    try {
+      const auto tf = tf_buffer_->lookupTransform("map", "base_link", tf2::TimePointZero);
+      pose_.position.x = tf.transform.translation.x;
+      pose_.position.y = tf.transform.translation.y;
+      pose_.position.z = tf.transform.translation.z;
+      pose_.orientation = tf.transform.rotation;
+      pose_valid_ = true;
+    } catch (const tf2::TransformException &) {
+      // Keep the latest /pose fallback until TF is available.
     }
     if (!pose_valid_) {
       return BT::NodeStatus::RUNNING;
@@ -975,6 +1043,8 @@ public:
 
     if (std::abs(lateral) < tolerance_ && std::abs(forward - offset_) < 0.02) {
       stop();
+      setOutput("held_forward", forward);
+      setOutput("held_lateral", lateral);
       RCLCPP_INFO(
         node_->get_logger(), "CenterGrasp aligned lateral %.3f forward %.3f",
         lateral, forward);
@@ -1007,6 +1077,8 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_pub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseArray>::SharedPtr boxes_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   geometry_msgs::msg::PoseArray boxes_;
   geometry_msgs::msg::PoseStamped target_;
   geometry_msgs::msg::Pose pose_;

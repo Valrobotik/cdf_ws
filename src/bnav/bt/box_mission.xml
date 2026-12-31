@@ -12,6 +12,8 @@
               touch_alternate="{touch_alternate}"
               has_alternate="{has_alternate}"
               box_target="{box_target}"
+              held_forward="{held_forward}"
+              held_lateral="{held_lateral}"
               drop_config="{drop_locations}"/>
 
           <Fallback name="BoxApproach">
@@ -21,8 +23,17 @@
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5" box="{box_target}"/>
-              <Grab enable="true" service_name="/vacuum/front"/>
+              <Fallback>
+                <Sequence>
+                  <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
+                      box="{box_target}" held_forward="{held_forward}"
+                      held_lateral="{held_lateral}"/>
+                  <Grab enable="true" service_name="/vacuum/front"/>
+                </Sequence>
+                <!-- If centring times out at the touch pose, try the vacuum
+                     directly instead of discarding a reachable box. -->
+                <Grab enable="true" service_name="/vacuum/front"/>
+              </Fallback>
             </Sequence>
             <Sequence>
               <!-- Always create clearance after a failed primary approach;
@@ -35,8 +46,17 @@
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5" box="{box_target}"/>
-              <Grab enable="true" service_name="/vacuum/front"/>
+              <Fallback>
+                <Sequence>
+                  <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
+                      box="{box_target}" held_forward="{held_forward}"
+                      held_lateral="{held_lateral}"/>
+                  <Grab enable="true" service_name="/vacuum/front"/>
+                </Sequence>
+                <!-- If centring times out at the touch pose, try the vacuum
+                     directly instead of discarding a reachable box. -->
+                <Grab enable="true" service_name="/vacuum/front"/>
+              </Fallback>
             </Sequence>
             <Sequence>
               <!-- Short closed-loop recovery when Nav2 cannot reach either
@@ -44,8 +64,17 @@
               <DriveToGoal goal="{approach}" timeout="25.0" tolerance="0.06" max_distance="1.0" min_margin="0.04"/>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5" box="{box_target}"/>
-              <Grab enable="true" service_name="/vacuum/front"/>
+              <Fallback>
+                <Sequence>
+                  <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
+                      box="{box_target}" held_forward="{held_forward}"
+                      held_lateral="{held_lateral}"/>
+                  <Grab enable="true" service_name="/vacuum/front"/>
+                </Sequence>
+                <!-- If centring times out at the touch pose, try the vacuum
+                     directly instead of discarding a reachable box. -->
+                <Grab enable="true" service_name="/vacuum/front"/>
+              </Fallback>
             </Sequence>
           </Fallback>
 
@@ -56,7 +85,8 @@
               time_allowance="10.0" disable_collision_checks="true"/>
 
           <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
-              drop_box="{drop_box}" drop_config="{drop_locations}"/>
+              drop_box="{drop_box}" drop_config="{drop_locations}"
+              held_forward="{held_forward}" held_lateral="{held_lateral}"/>
           <Fallback name="DropNavigation">
             <Timeout msec="30000">
               <NavigateToPose goal="{drop}"/>

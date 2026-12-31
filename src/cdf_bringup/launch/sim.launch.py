@@ -23,18 +23,18 @@ def generate_launch_description():
     controllers_cfg = PathJoinSubstitution([FindPackageShare('cdf_bringup'), 'config', 'controllers.yaml'])
 
     joint_state_broadcaster_spawner = Node(
-        package='controller_manager', executable='spawner',
+        package='cdf_bringup', executable='spawner_retry',
         arguments=['joint_state_broadcaster',
                    '--param-file', controllers_cfg,
-                   '--controller-manager-timeout', '180',
+                   '--controller-manager-timeout', '10',
                    '--switch-timeout', '120'])
 
     mecanum_drive_controller_spawner = Node(
-        package='controller_manager', executable='spawner',
+        package='cdf_bringup', executable='spawner_retry',
         arguments=['mecanum_drive_controller',
                    '--param-file', controllers_cfg,
-                   '--controller-manager-timeout', '180',
-                   '--switch-timeout', '120',
+                   '--controller-manager-timeout', '10',
+                   '--switch-timeout', '10',
                    '--controller-ros-args',
                    '-r /mecanum_drive_controller/reference:=/cmd_vel '
                    '-r /mecanum_drive_controller/odometry:=/odom '
