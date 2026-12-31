@@ -196,15 +196,22 @@ def box_pose_in_map(t_map_optical, p_cam, r_cam_tag, tag_to_center,
 
     r_tag = r_map_optical @ np.asarray(r_cam_tag, dtype=np.float64)
     n = r_tag[:, 2]
-    if abs(n[2]) < min_normal_z:
-        # Vertical side tag: not the horizontal tag we use for box location.
-        return None
+    if abs(n[2]) >= min_normal_z:
+        # Horizontal (top/bottom) tag.  Both in-plane axes are horizontal;
+        # the configured axis identifies the box's long side.
+        axis = r_tag[:, long_axis_index]
+    else:
+        # Vertical side tag on one of the four long faces.  It uses the same
+        # box tag and is centred along the box length, so it can locate the
+        # box too.  Of its two in-plane axes, the horizontal one is the long
+        # axis for a box lying down; the other one is vertical.
+        if abs(n[2]) > 0.25:
+            return None
+        axes = [r_tag[:, 0], r_tag[:, 1]]
+        axis = max(axes, key=lambda a: math.hypot(a[0], a[1]))
 
     centre = tag_map - tag_to_center * n
 
-    # Only horizontal tags reach this point, so both in-plane axes are
-    # horizontal. The configured axis identifies the box's long side.
-    axis = r_tag[:, long_axis_index]
     if math.hypot(axis[0], axis[1]) < min_horizontal:
         return None
     return (float(centre[0]), float(centre[1]), float(centre[2]),
