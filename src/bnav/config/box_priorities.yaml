@@ -41,11 +41,13 @@ pickup:
         y_min: 0.0
         y_max: 2.0
 
-    # Reserve the vertical stack nearest the map centre for the last pickup.
+    # Reserve the leftmost of the two central vertical stacks for the last
+    # pickup.  The centre target is biased left so the x-jittered left stack
+    # wins over the right stack.
     - name: last_vertical_near_centre
       last: true
       deposit_group: last
-      choose_nearest: [1.5, 1.0]
+      choose_nearest: [1.0, 1.0]
       match:
         orientation: vertical
 
@@ -56,9 +58,9 @@ deposits:
       group: left_pair
     - index: 1
       group: left_pair
-    # The last vertical box goes to depot 2, approached from the side facing
-    # the centre of the table.  Change the index to match a future game rule.
+    # The last vertical box keeps depot 2 and is placed from the wall-interior
+    # (alternate) side so the robot finishes inside the wall it built.
     - index: 2
       group: last
       last: true
-      required_side: inside
+      required_side: alternate

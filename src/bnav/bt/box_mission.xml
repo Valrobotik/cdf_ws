@@ -92,6 +92,7 @@
               box_policy="{box_policy}" has_drop_alternate="{has_drop_alternate}"
               pickup_group="{pickup_group}"
               box_target="{box_target}"
+              retreat="{retreat}"
               held_forward="{held_forward}" held_lateral="{held_lateral}"/>
           <Fallback name="DropNavigation">
             <Timeout msec="30000">
@@ -110,8 +111,8 @@
               max_distance="0.40" yaw_tolerance="0.05"/>
           <Grab enable="false" service_name="/vacuum/front"/>
           <CountDrop drop_count="{drop_count}" drop_box="{drop_box}"/>
-          <BackUp backup_dist="0.35" backup_speed="0.25"
-              time_allowance="10.0" disable_collision_checks="true"/>
+          <DriveToGoal goal="{retreat}" timeout="10.0" tolerance="0.05"
+              max_distance="0.80" min_margin="0.04" yaw_tolerance="0.20"/>
         </Sequence>
         </RetryUntilSuccessful>
       </Sequence>

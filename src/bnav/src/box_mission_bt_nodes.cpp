@@ -447,6 +447,7 @@ public:
     const std::string source_frame =
       boxes.header.frame_id.empty() ? map_frame : boxes.header.frame_id;
     std::vector<geometry_msgs::msg::PoseStamped> ordered_boxes;
+    std::vector<geometry_msgs::msg::PoseStamped> all_boxes_map;
     for (const auto & box : boxes.poses) {
       geometry_msgs::msg::PoseStamped box_map;
       box_map.header.frame_id = source_frame;
@@ -458,6 +459,7 @@ public:
           continue;
         }
       }
+      all_boxes_map.push_back(box_map);
 
       bool at_deposit = false;
       for (const auto & p : drop_points_map) {
@@ -641,9 +643,13 @@ public:
 
       const auto side_ok = [&](const geometry_msgs::msg::PoseStamped & a,
         const geometry_msgs::msg::PoseStamped & t) {
-          return in_table(a) && in_table(t) &&
-                 !near_deposited(a) && !near_deposited(t) &&
-                 !costmap_->is_lethal(a.pose.position.x, a.pose.position.y);
+          if (!in_table(a) || !in_table(t) ||
+            near_deposited(a) || near_deposited(t) ||
+            costmap_->is_lethal(a.pose.position.x, a.pose.position.y))
+          {
+            return false;
+          }
+          return true;
         };
       bool primary_ok = side_ok(approach, touch);
       bool alternate_ok = side_ok(approach_alternate, touch_alternate);
@@ -821,6 +827,7 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_box"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("retreat"),
       BT::OutputPort<bool>("has_drop_alternate"),
     };
   }
@@ -906,27 +913,6 @@ public:
       boxes_map.push_back(p);
     }
 
-    bool relax_groups = false;
-    {
-      bool strict_allowed = false;
-      for (size_t i = 0; i < locations.size(); ++i) {
-        if (std::find(used_.begin(), used_.end(), i) != used_.end()) {
-          continue;
-        }
-        if (pickup_group.empty()) {
-          if (drop_group[i].empty()) {
-            strict_allowed = true;
-          }
-        } else if (drop_group[i] == pickup_group) {
-          strict_allowed = true;
-        }
-      }
-      relax_groups = !pickup_group.empty() || !strict_allowed;
-      if (strict_allowed) {
-        relax_groups = false;
-      }
-    }
-
     std::vector<size_t> location_order(locations.size());
     for (size_t i = 0; i < locations.size(); ++i) {
       location_order[i] = i;
@@ -988,14 +974,12 @@ public:
       // A pickup rule may bind a box to a group of depots.  Grouped depots
       // are reserved for that group and are not silently used by ungrouped
       // pickups.
-      if (!relax_groups) {
-        if (!pickup_group.empty()) {
-          if (drop_group[i] != pickup_group) {
-            continue;
-          }
-        } else if (!drop_group[i].empty()) {
+      if (!pickup_group.empty()) {
+        if (drop_group[i] != pickup_group) {
           continue;
         }
+      } else if (!drop_group[i].empty()) {
+        continue;
       }
 
       // The list contains box centres. The listed angle is the box wall
@@ -1130,12 +1114,67 @@ public:
       }
       const bool has_drop_alternate = !required_active && !alternate_occupied;
 
+      // Choose a post-release retreat point away from the just-placed stack,
+      // inside the table and clear of every other detected box.  The fixed
+      // reverse backup could otherwise leave the next planning start inside
+      // the inflation of a neighbouring deposit.
+      geometry_msgs::msg::PoseStamped retreat_map = drop_map;
+      {
+        const double base_angle = std::atan2(
+          drop_map.pose.position.y - target_map.pose.position.y,
+          drop_map.pose.position.x - target_map.pose.position.x);
+        const double retreat_radius = kDropRobotOffset + 0.30;
+        double best_angle_cost = 1.0e9;
+        for (int k = 0; k < 24; ++k) {
+          const double angle = base_angle + 2.0 * M_PI * k / 24.0;
+          const double x = target_map.pose.position.x + retreat_radius * std::cos(angle);
+          const double y = target_map.pose.position.y + retreat_radius * std::sin(angle);
+          if (x < 0.20 || x > kTableXMax - 0.20 ||
+            y < 0.20 || y > kTableYMax - 0.20 ||
+            costmap_->is_lethal(x, y))
+          {
+            continue;
+          }
+          bool clear = true;
+          for (const auto & box : boxes_map) {
+            if (std::hypot(
+                box.pose.position.x - target_map.pose.position.x,
+                box.pose.position.y - target_map.pose.position.y) < kDropClearance)
+            {
+              continue;
+            }
+            if (std::hypot(box.pose.position.x - x, box.pose.position.y - y) < 0.50) {
+              clear = false;
+              break;
+            }
+          }
+          if (!clear) {
+            continue;
+          }
+          // Prefer the direction closest to straight behind the deposit.
+          const double deviation = std::abs(std::remainder(angle - base_angle, 2.0 * M_PI));
+          if (deviation < best_angle_cost) {
+            best_angle_cost = deviation;
+            retreat_map.pose.position.x = x;
+            retreat_map.pose.position.y = y;
+            retreat_map.pose.orientation = drop_map.pose.orientation;
+          }
+        }
+      }
+
+      const bool final_drop = used_.size() + 1 >= locations.size();
+      if (final_drop) {
+        // The last placement completes the wall.  Stay on the required side
+        // instead of retreating away from it, so the robot finishes inside.
+        retreat_map = drop_map;
+      }
       used_.push_back(i);
       setOutput("drop", drop_map);
       setOutput("drop_alternate", drop_alternate_map);
       setOutput("drop_pre", drop_pre_map);
       setOutput("drop_pre_alternate", drop_pre_alternate_map);
       setOutput("drop_box", target_map);
+      setOutput("retreat", retreat_map);
       setOutput("has_drop_alternate", has_drop_alternate);
       RCLCPP_INFO(
         node_->get_logger(),
@@ -1150,6 +1189,10 @@ public:
         required_side.empty() ? "any" : required_side.c_str(),
         pickup_group.empty() ? "-" : pickup_group.c_str(),
         has_drop_alternate ? 1 : 0);
+      RCLCPP_INFO(
+        node_->get_logger(),
+        "Retreat point %.3f, %.3f", retreat_map.pose.position.x,
+        retreat_map.pose.position.y);
       return BT::NodeStatus::SUCCESS;
     }
 

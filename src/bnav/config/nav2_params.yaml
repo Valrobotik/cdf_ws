@@ -24,7 +24,10 @@ controller_server:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.08
-      yaw_goal_tolerance: 0.12
+      # The final DriveToGoal/align action owns the exact yaw.  A tight
+      # Nav2 yaw check fails on angled drops in the narrow wall; stop when
+      # the position is reached and let the final action rotate.
+      yaw_goal_tolerance: 0.50
 
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
