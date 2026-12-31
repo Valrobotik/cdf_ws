@@ -202,9 +202,33 @@ void VacuumGripper::PreUpdate(
           responseSuccess_ = false;
           responseMessage_ = "Stone has no link";
         } else {
-          // Lift the target and every box above it slightly off the table.
-          // The fixed joint then carries the stack instead of dragging it.
+          // Lift the stack to avoid dragging the bottom box, but keep the
+          // top box at its pre-grab height so its ArUco tag is not raised.
           const auto targetPose = gz::sim::worldPose(stone, ecm);
+          double top_z = targetPose.Pos().Z();
+          int stack_count = 0;
+          ecm.Each<gz::sim::components::Model,
+            gz::sim::components::Name,
+            gz::sim::components::Pose>(
+            [&](const gz::sim::Entity &,
+            const gz::sim::components::Model *,
+            const gz::sim::components::Name * name,
+            const gz::sim::components::Pose * pose)
+            {
+              if (name->Data().rfind(filter_, 0) != 0) {
+                return true;
+              }
+              const auto delta = pose->Data().Pos() - targetPose.Pos();
+              if (std::abs(delta.X()) < 0.075 &&
+                  std::abs(delta.Y()) < 0.075 &&
+                  delta.Z() > -0.02 && delta.Z() < 0.5)
+              {
+                top_z = std::max(top_z, pose->Data().Pos().Z());
+                ++stack_count;
+              }
+              return true;
+            });
+
           pendingLinks_.clear();
           ecm.Each<gz::sim::components::Model,
             gz::sim::components::Name,
@@ -223,8 +247,12 @@ void VacuumGripper::PreUpdate(
                   delta.Z() > -0.02 && delta.Z() < 0.5)
               {
                 auto lifted = pose->Data();
-                lifted.Pos().Z(lifted.Pos().Z() + lift_);
-                gz::sim::Model(entity).SetWorldPoseCmd(ecm, lifted);
+                const bool top_box = stack_count > 1 &&
+                  std::abs(pose->Data().Pos().Z() - top_z) < 1e-4;
+                if (!top_box) {
+                  lifted.Pos().Z(lifted.Pos().Z() + lift_);
+                  gz::sim::Model(entity).SetWorldPoseCmd(ecm, lifted);
+                }
                 const auto link = gz::sim::Model(entity).LinkByName(ecm, "link");
                 if (link != gz::sim::kNullEntity) {
                   pendingLinks_.push_back(link);
