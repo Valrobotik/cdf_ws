@@ -155,6 +155,22 @@ ros2 launch cdf_bringup bringup.launch.py sim:=true stones:=full
 ros2 launch cdf_bringup bringup.launch.py sim:=true stones:=light
 ```
 
+## Variabilité des positions des boîtes
+
+```bash
+# Placement aléatoire
+ros2 launch cdf_bringup sim_bringup.launch.py sim:=true mission:=box \
+  rviz:=false image_view:=true stones:=full
+
+# Placement déterministe
+ros2 launch cdf_bringup sim_bringup.launch.py sim:=true mission:=box \
+  rviz:=false image_view:=true stones:=full box_offset:=0 box_yaw:=0
+
+# Random avec seed
+ros2 launch cdf_bringup sim_bringup.launch.py sim:=true mission:=box \
+  rviz:=false image_view:=true stones:=full box_offset:=0.05 box_yaw:=0.05 box_seed:=123
+```
+
 ## Aspiration (simulation)
 
 ```bash

@@ -26,6 +26,9 @@ def generate_launch_description():
     drop_locations = LaunchConfiguration('drop_locations')
     rviz = LaunchConfiguration('rviz')
     image_view = LaunchConfiguration('image_view')
+    box_offset = LaunchConfiguration('box_offset')
+    box_yaw = LaunchConfiguration('box_yaw')
+    box_seed = LaunchConfiguration('box_seed')
 
     cdf_bringup = FindPackageShare('cdf_bringup')
     bnav = FindPackageShare('bnav')
@@ -119,6 +122,15 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'image_view', default_value='true',
             description='Launch rqt_image_view on the camera topic'),
+        DeclareLaunchArgument(
+            'box_offset', default_value='0.05',
+            description='Maximum box-stack radial offset (2.5-5 cm with default)'),
+        DeclareLaunchArgument(
+            'box_yaw', default_value='0.05',
+            description='Maximum box-stack yaw jitter in radians (default 2.9 deg)'),
+        DeclareLaunchArgument(
+            'box_seed', default_value='0',
+            description='Box jitter seed; 0 chooses a fresh seed'),
 
         # Nav2 is launched with autostart disabled and without a mission.
         IncludeLaunchDescription(
@@ -141,6 +153,9 @@ def generate_launch_description():
                 'sim': sim,
                 'stones': stones,
                 'rviz': 'false',
+                'box_offset': box_offset,
+                'box_yaw': box_yaw,
+                'box_seed': box_seed,
             }.items(),
         ),
 

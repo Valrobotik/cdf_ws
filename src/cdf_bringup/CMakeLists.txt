@@ -37,6 +37,10 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME}
   RENAME spawner_retry
 )
+install(PROGRAMS
+  scripts/jitter_world.py
+  DESTINATION lib/${PROJECT_NAME}
+)
 
 install(CODE "
   file(REMOVE_RECURSE \"\${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}/model\")

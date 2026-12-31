@@ -10,6 +10,9 @@ def generate_launch_description():
     sim = LaunchConfiguration('sim')
     rviz = LaunchConfiguration('rviz')
     stones = LaunchConfiguration('stones')
+    box_offset = LaunchConfiguration('box_offset')
+    box_yaw = LaunchConfiguration('box_yaw')
+    box_seed = LaunchConfiguration('box_seed')
 
     sim_launch = PathJoinSubstitution([FindPackageShare('cdf_bringup'), 'launch', 'sim.launch.py'])
     hardware_launch = PathJoinSubstitution([FindPackageShare('cdf_bringup'), 'launch', 'hardware.launch.py'])
@@ -26,11 +29,20 @@ def generate_launch_description():
             'stones', default_value='full',
             choices=['full', 'light'],
             description='Stone layout: full (10 stacks) or light (4 stacks)'),
+        DeclareLaunchArgument(
+            'box_offset', default_value='0.05',
+            description='Maximum box-stack radial offset (2.5-5 cm with default)'),
+        DeclareLaunchArgument(
+            'box_yaw', default_value='0.05',
+            description='Maximum box-stack yaw jitter in radians (default 2.9 deg)'),
+        DeclareLaunchArgument(
+            'box_seed', default_value='0',
+            description='Box jitter seed; 0 chooses a fresh seed'),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(sim_launch),
             condition=IfCondition(sim),
-            launch_arguments={'rviz': rviz, 'stones': stones}.items(),
+            launch_arguments={'rviz': rviz, 'stones': stones, 'box_offset': box_offset, 'box_yaw': box_yaw, 'box_seed': box_seed}.items(),
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(hardware_launch),
