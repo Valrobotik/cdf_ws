@@ -12,8 +12,11 @@
               touch_alternate="{touch_alternate}"
               has_alternate="{has_alternate}"
               box_target="{box_target}"
+              completed_picks="{drop_count}"
+              pickup_group="{pickup_group}"
               held_forward="{held_forward}"
               held_lateral="{held_lateral}"
+              box_policy="{box_policy}"
               drop_config="{drop_locations}"/>
 
           <Fallback name="BoxApproach">
@@ -86,12 +89,16 @@
 
           <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
               drop_box="{drop_box}" drop_config="{drop_locations}"
+              box_policy="{box_policy}" has_drop_alternate="{has_drop_alternate}"
+              pickup_group="{pickup_group}"
+              box_target="{box_target}"
               held_forward="{held_forward}" held_lateral="{held_lateral}"/>
           <Fallback name="DropNavigation">
             <Timeout msec="30000">
               <NavigateToPose goal="{drop}"/>
             </Timeout>
             <Sequence>
+              <HasAlternate has_alternate="{has_drop_alternate}"/>
               <Timeout msec="20000">
                 <NavigateToPose goal="{drop_alternate}"/>
               </Timeout>
@@ -103,7 +110,7 @@
               max_distance="0.40" yaw_tolerance="0.05"/>
           <Grab enable="false" service_name="/vacuum/front"/>
           <CountDrop drop_count="{drop_count}" drop_box="{drop_box}"/>
-          <BackUp backup_dist="0.20" backup_speed="0.25"
+          <BackUp backup_dist="0.35" backup_speed="0.25"
               time_allowance="10.0" disable_collision_checks="true"/>
         </Sequence>
         </RetryUntilSuccessful>

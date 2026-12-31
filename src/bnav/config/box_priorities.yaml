@@ -1,0 +1,64 @@
+# Pickup/deposit priorities for the box mission.
+#
+# Coordinates in pickup rules are map-frame metres.  Rules are scored by
+# adding their priority (plus the optional dynamic score for the same rule
+# index from /box_mission/pickup_scores, std_msgs/Float64MultiArray) and then
+# subtracting the distance to the robot.  Higher scores win.
+#
+# Pickup side weights are added to the approach distance: "inside" is the side
+# of the box facing the table centre, "outside" is the opposite side.  A
+# negative weight prefers that side.
+
+pickup:
+  total_picks: 5
+  side_weights:
+    inside: 0.0
+    outside: 0.0
+  rules:
+    # Make the two stacks adjacent to the leftmost depots the first two goals.
+    # (Map frame is rotated 180 degrees from the table frame, so this table-
+    # left pair is on the high-x side of the map.)
+    - name: start_left_pair
+      priority: 100.0
+      only_before_pick: 2
+      deposit_group: left_pair
+      match:
+        x_min: 2.2
+        x_max: 3.0
+        y_min: 0.0
+        y_max: 2.0
+      side_weights:
+        inside: -0.05
+        outside: 0.05
+
+    # Keep the same affinity if one of the pair is picked later.
+    - name: left_pair_region
+      priority: 0.0
+      deposit_group: left_pair
+      match:
+        x_min: 2.2
+        x_max: 3.0
+        y_min: 0.0
+        y_max: 2.0
+
+    # Reserve the vertical stack nearest the map centre for the last pickup.
+    - name: last_vertical_near_centre
+      last: true
+      deposit_group: last
+      choose_nearest: [1.5, 1.0]
+      match:
+        orientation: vertical
+
+deposits:
+  rules:
+    # The two leftmost table depots belong to the left-hand pickup pair.
+    - index: 0
+      group: left_pair
+    - index: 1
+      group: left_pair
+    # The last vertical box goes to depot 2, approached from the side facing
+    # the centre of the table.  Change the index to match a future game rule.
+    - index: 2
+      group: last
+      last: true
+      required_side: inside

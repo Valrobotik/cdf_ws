@@ -23,6 +23,7 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(yaml-cpp REQUIRED)
 
 ament_python_install_package(${PROJECT_NAME})
 
@@ -60,7 +61,8 @@ target_link_libraries(box_mission_bt_nodes
   tf2_geometry_msgs::tf2_geometry_msgs
   std_srvs::std_srvs__rosidl_typesupport_cpp
   geometry_msgs::geometry_msgs__rosidl_typesupport_cpp
-  rclcpp::rclcpp)
+  rclcpp::rclcpp
+  yaml-cpp)
 install(TARGETS box_mission_bt_nodes
   LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
 

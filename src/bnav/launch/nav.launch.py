@@ -15,6 +15,7 @@ def generate_launch_description():
     use_rviz = LaunchConfiguration('rviz')
     mission = LaunchConfiguration('mission')
     drop_locations = LaunchConfiguration('drop_locations')
+    box_policy = LaunchConfiguration('box_policy')
     keepout_mask = LaunchConfiguration('keepout_mask')
     start_mission = LaunchConfiguration('start_mission')
     vacuum_stub = LaunchConfiguration('vacuum_stub')
@@ -66,6 +67,11 @@ def generate_launch_description():
             'drop_locations',
             default_value='table;0.25,0.4,0;0.25,1.6,0;0.7,0.55,0.785398;0.85,1.0,1.570796;0.7,1.45,-0.785398',
             description='Semicolon-separated table-frame depots: x,y,yaw;...'),
+        DeclareLaunchArgument(
+            'box_policy',
+            default_value=PathJoinSubstitution(
+                [FindPackageShare('bnav'), 'config', 'box_priorities.yaml']),
+            description='YAML pickup/deposit priority policy'),
 
         # One Nav2 lifecycle manager for the servers this robot uses. The
         # optional route/collision/docking/following servers are not started;
@@ -144,6 +150,7 @@ def generate_launch_description():
                     [FindPackageShare('bnav'), 'bt', 'box_mission.xml']),
                 'repeat': False,
                 'drop_locations': drop_locations,
+                'box_policy': box_policy,
                 'plugin_libs': [
                     'nav2_navigate_to_pose_action_bt_node',
                     'nav2_drive_on_heading_bt_node',

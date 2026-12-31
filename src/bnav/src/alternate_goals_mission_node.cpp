@@ -95,7 +95,8 @@ public:
     repeat_(node_->declare_parameter<bool>("repeat", true)),
     drop_locations_(node_->declare_parameter<std::string>(
       "drop_locations",
-      "table;0.25,0.4,0;0.7,0.55,0.785398;0.85,1.0,1.570796;0.25,1.6,0;0.7,1.45,-0.785398"))
+      "table;0.25,0.4,0;0.7,0.55,0.785398;0.85,1.0,1.570796;0.25,1.6,0;0.7,1.45,-0.785398")),
+    box_policy_(node_->declare_parameter<std::string>("box_policy", ""))
   {
     engine_ = std::make_unique<nav2_behavior_tree::BehaviorTreeEngine>(plugin_libs_, node_);
 
@@ -105,6 +106,7 @@ public:
     blackboard_->set<std::chrono::milliseconds>("bt_loop_duration", 10ms);
     blackboard_->set<std::chrono::milliseconds>("wait_for_service_timeout", 60000ms);
     blackboard_->set("drop_locations", drop_locations_);
+    blackboard_->set("box_policy", box_policy_);
     blackboard_->set<int>("drop_count", 0);
 
     executor_.add_node(node_->get_node_base_interface());
@@ -190,6 +192,7 @@ private:
   std::vector<std::string> plugin_libs_;
   bool repeat_;
   std::string drop_locations_;
+  std::string box_policy_;
   std::unique_ptr<nav2_behavior_tree::BehaviorTreeEngine> engine_;
   std::map<std::string, NodeTiming> timing_stats_;
   BT::Blackboard::Ptr blackboard_;

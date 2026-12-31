@@ -24,6 +24,7 @@ def generate_launch_description():
     stones = LaunchConfiguration('stones')
     mission = LaunchConfiguration('mission')
     drop_locations = LaunchConfiguration('drop_locations')
+    box_policy = LaunchConfiguration('box_policy')
     rviz = LaunchConfiguration('rviz')
     image_view = LaunchConfiguration('image_view')
     box_offset = LaunchConfiguration('box_offset')
@@ -71,6 +72,7 @@ def generate_launch_description():
                 [FindPackageShare('bnav'), 'bt', 'box_mission.xml']),
             'repeat': False,
             'drop_locations': drop_locations,
+            'box_policy': box_policy,
             'plugin_libs': [
                 'nav2_navigate_to_pose_action_bt_node',
                 'nav2_drive_on_heading_bt_node',
@@ -117,6 +119,11 @@ def generate_launch_description():
                 '0.85,1.0,1.570796;0.7,1.45,-0.785398'),
             description='Semicolon-separated table-frame depots: x,y,yaw;...'),
         DeclareLaunchArgument(
+            'box_policy',
+            default_value=PathJoinSubstitution(
+                [FindPackageShare('bnav'), 'config', 'box_priorities.yaml']),
+            description='YAML pickup/deposit priority policy'),
+        DeclareLaunchArgument(
             'rviz', default_value='true',
             description='Launch the Nav2 RViz view'),
         DeclareLaunchArgument(
@@ -141,6 +148,7 @@ def generate_launch_description():
                 'mission': mission,
                 'start_mission': 'false',
                 'drop_locations': drop_locations,
+                'box_policy': box_policy,
                 'rviz': rviz,
                 'autostart': 'false',
             }.items(),

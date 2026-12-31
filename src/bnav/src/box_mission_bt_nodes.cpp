@@ -2,6 +2,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <chrono>
+#include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -22,11 +24,13 @@
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rclcpp/create_subscription.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "std_msgs/msg/float64_multi_array.hpp"
 #include "std_srvs/srv/set_bool.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2/utils.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
+#include "yaml-cpp/yaml.h"
 
 namespace
 {
@@ -146,6 +150,133 @@ DropConfig parse_drop_config(const std::string & spec)
   return config;
 }
 
+
+struct PickupRule
+{
+  std::string name;
+  double priority{0.0};
+  // Apply only before this many successful picks; 0 means no phase limit.
+  int only_before_pick{0};
+  bool last{false};
+  double x_min{-1.0e9};
+  double x_max{1.0e9};
+  double y_min{-1.0e9};
+  double y_max{1.0e9};
+  std::string orientation{"any"};
+  bool has_choose{false};
+  double choose_x{0.0};
+  double choose_y{0.0};
+  double inside_weight{0.0};
+  double outside_weight{0.0};
+  std::string deposit_group;
+};
+
+struct DropRule
+{
+  int index{-1};
+  bool last{false};
+  std::string required_side;
+  std::string group;
+};
+
+struct BoxPolicy
+{
+  bool loaded{false};
+  std::vector<PickupRule> pickup_rules;
+  std::vector<DropRule> drop_rules;
+  int total_picks{0};
+  double inside_weight{0.0};
+  double outside_weight{0.0};
+};
+
+BoxPolicy load_box_policy(const std::string & path)
+{
+  BoxPolicy policy;
+  if (path.empty()) {
+    return policy;
+  }
+  try {
+    const YAML::Node root = YAML::LoadFile(path);
+    policy.loaded = true;
+    if (const auto pickup = root["pickup"]) {
+      policy.total_picks = pickup["total_picks"].as<int>(0);
+      if (const auto side = pickup["side_weights"]) {
+        policy.inside_weight = side["inside"].as<double>(0.0);
+        policy.outside_weight = side["outside"].as<double>(0.0);
+      }
+      for (const auto & r : pickup["rules"]) {
+        PickupRule rule;
+        rule.name = r["name"].as<std::string>("");
+        rule.priority = r["priority"].as<double>(0.0);
+        rule.only_before_pick = r["only_before_pick"].as<int>(0);
+        rule.last = r["last"].as<bool>(false);
+        if (const auto match = r["match"]) {
+          rule.x_min = match["x_min"].as<double>(-1.0e9);
+          rule.x_max = match["x_max"].as<double>(1.0e9);
+          rule.y_min = match["y_min"].as<double>(-1.0e9);
+          rule.y_max = match["y_max"].as<double>(1.0e9);
+          rule.orientation = match["orientation"].as<std::string>("any");
+        }
+        if (const auto center = r["choose_nearest"]) {
+          if (center.IsSequence() && center.size() >= 2) {
+            rule.has_choose = true;
+            rule.choose_x = center[0].as<double>();
+            rule.choose_y = center[1].as<double>();
+          }
+        }
+        if (const auto side = r["side_weights"]) {
+          rule.inside_weight = side["inside"].as<double>(0.0);
+          rule.outside_weight = side["outside"].as<double>(0.0);
+        }
+        rule.deposit_group = r["deposit_group"].as<std::string>("");
+        policy.pickup_rules.push_back(rule);
+      }
+    }
+    if (const auto deposits = root["deposits"]) {
+      for (const auto & r : deposits["rules"]) {
+        DropRule rule;
+        rule.index = r["index"].as<int>(-1);
+        rule.last = r["last"].as<bool>(false);
+        rule.required_side = r["required_side"].as<std::string>("");
+        rule.group = r["group"].as<std::string>("");
+        policy.drop_rules.push_back(rule);
+      }
+    }
+  } catch (const std::exception & exc) {
+    std::cerr << "box policy: cannot load '" << path << "': " << exc.what() << std::endl;
+  }
+  return policy;
+}
+
+bool orientation_matches(const std::string & wanted, double yaw)
+{
+  if (wanted.empty() || wanted == "any") {
+    return true;
+  }
+  const bool vertical = std::abs(std::sin(yaw)) > std::abs(std::cos(yaw));
+  if (wanted == "vertical") {
+    return vertical;
+  }
+  if (wanted == "horizontal") {
+    return !vertical;
+  }
+  return true;
+}
+
+bool pickup_rule_matches(
+  const PickupRule & rule, const geometry_msgs::msg::PoseStamped & box)
+{
+  const auto & p = box.pose.position;
+  return p.x >= rule.x_min && p.x <= rule.x_max &&
+         p.y >= rule.y_min && p.y <= rule.y_max &&
+         orientation_matches(rule.orientation, tf2::getYaw(box.pose.orientation));
+}
+
+bool pickup_rule_active(const PickupRule & rule, int selected_count)
+{
+  return rule.only_before_pick <= 0 || selected_count < rule.only_before_pick;
+}
+
 class SelectBox : public BT::SyncActionNode
 {
 public:
@@ -162,6 +293,12 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         boxes_ = *msg;
         boxes_cv_.notify_all();
+      });
+    scores_sub_ = sub_node_->create_subscription<std_msgs::msg::Float64MultiArray>(
+      "/box_mission/pickup_scores", 10,
+      [this](const std_msgs::msg::Float64MultiArray::SharedPtr msg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        scores_ = msg->data;
       });
     costmap_ = std::make_shared<CostmapCache>(sub_node_);
     selected_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>(
@@ -190,6 +327,11 @@ public:
     return {
       BT::InputPort<std::string>(
         "drop_config", "", "deposit frame and locations: frame;x,y,yaw;..."),
+      BT::InputPort<std::string>(
+        "box_policy", "", "YAML pickup/deposit priority policy"),
+      BT::InputPort<int>(
+        "completed_picks", 0, "deposits completed before this selection"),
+      BT::OutputPort<std::string>("pickup_group"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("touch"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("approach_alternate"),
@@ -204,12 +346,14 @@ public:
   BT::NodeStatus tick() override
   {
     geometry_msgs::msg::PoseArray boxes;
+    std::vector<double> dynamic_scores;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       boxes_cv_.wait_for(
         lock, std::chrono::seconds(2),
         [this]() {return !boxes_.poses.empty();});
       boxes = boxes_;
+      dynamic_scores = scores_;
     }
     if (boxes.poses.empty()) {
       RCLCPP_WARN_THROTTLE(
@@ -220,6 +364,12 @@ public:
     std::string drop_spec;
     getInput("drop_config", drop_spec);
     const auto drop_config = parse_drop_config(drop_spec);
+    std::string box_policy_path;
+    getInput("box_policy", box_policy_path);
+    const BoxPolicy policy = load_box_policy(box_policy_path);
+    int completed_picks = 0;
+    getInput("completed_picks", completed_picks);
+    selected_count_ = completed_picks;
     constexpr const char * map_frame = "map";
     constexpr const char * table_frame = "table";
 
@@ -339,14 +489,109 @@ public:
       RCLCPP_WARN(node_->get_logger(), "All detected boxes have been attempted");
       return BT::NodeStatus::FAILURE;
     }
-    if (robot_known) {
-      std::sort(ordered_boxes.begin(), ordered_boxes.end(),
-        [robot_x, robot_y](const geometry_msgs::msg::PoseStamped & a,
-        const geometry_msgs::msg::PoseStamped & b) {
-          return std::hypot(a.pose.position.x - robot_x, a.pose.position.y - robot_y) <
-                 std::hypot(b.pose.position.x - robot_x, b.pose.position.y - robot_y);
-        });
+
+    const int total_picks = policy.loaded && policy.total_picks > 0 ?
+      policy.total_picks : static_cast<int>(drop_config.locations.size());
+    const bool is_last_pick = policy.loaded && total_picks > 0 &&
+      selected_count_ == total_picks - 1;
+
+    const auto matches_last = [&policy](const geometry_msgs::msg::PoseStamped & box) {
+        for (const auto & rule : policy.pickup_rules) {
+          if (rule.last && pickup_rule_matches(rule, box) &&
+            pickup_rule_active(rule, 0))
+          {
+            return true;
+          }
+        }
+        return false;
+      };
+    const auto score_box = [&](const geometry_msgs::msg::PoseStamped & box) {
+        double score = 0.0;
+        for (size_t i = 0; i < policy.pickup_rules.size(); ++i) {
+          const auto & rule = policy.pickup_rules[i];
+          if (!pickup_rule_matches(rule, box) ||
+            !pickup_rule_active(rule, selected_count_) ||
+            (rule.last && !is_last_pick))
+          {
+            continue;
+          }
+          score += rule.priority;
+          if (i < dynamic_scores.size()) {
+            score += dynamic_scores[i];
+          }
+        }
+        double distance = 0.0;
+        if (robot_known) {
+          distance = std::hypot(
+            box.pose.position.x - robot_x, box.pose.position.y - robot_y);
+        }
+        if (is_last_pick) {
+          double best = std::numeric_limits<double>::infinity();
+          for (const auto & rule : policy.pickup_rules) {
+            if (!rule.last || !rule.has_choose || !pickup_rule_matches(rule, box)) {
+              continue;
+            }
+            best = std::min(best, std::hypot(
+                box.pose.position.x - rule.choose_x,
+                box.pose.position.y - rule.choose_y));
+          }
+          if (std::isfinite(best)) {
+            distance = best;
+          }
+        }
+        return score - distance;
+      };
+
+    if (is_last_pick) {
+      std::vector<geometry_msgs::msg::PoseStamped> last_boxes;
+      for (const auto & box : ordered_boxes) {
+        if (matches_last(box)) {
+          last_boxes.push_back(box);
+        }
+      }
+      if (!last_boxes.empty()) {
+        ordered_boxes = std::move(last_boxes);
+      }
+    } else if (policy.loaded && total_picks > 0) {
+      // Reserve the best matching last-pick box until the final slot.
+      int reserved = -1;
+      double best = std::numeric_limits<double>::infinity();
+      for (size_t i = 0; i < ordered_boxes.size(); ++i) {
+        if (!matches_last(ordered_boxes[i])) {
+          continue;
+        }
+        double key = std::numeric_limits<double>::infinity();
+        for (const auto & rule : policy.pickup_rules) {
+          if (!rule.last || !pickup_rule_matches(rule, ordered_boxes[i])) {
+            continue;
+          }
+          if (rule.has_choose) {
+            key = std::min(key, std::hypot(
+                ordered_boxes[i].pose.position.x - rule.choose_x,
+                ordered_boxes[i].pose.position.y - rule.choose_y));
+          } else if (robot_known) {
+            key = std::min(key, std::hypot(
+                ordered_boxes[i].pose.position.x - robot_x,
+                ordered_boxes[i].pose.position.y - robot_y));
+          } else {
+            key = std::min(key, 0.0);
+          }
+        }
+        if (key < best) {
+          best = key;
+          reserved = static_cast<int>(i);
+        }
+      }
+      if (reserved >= 0 && ordered_boxes.size() > 1) {
+        ordered_boxes.erase(ordered_boxes.begin() + reserved);
+      }
     }
+
+    std::stable_sort(ordered_boxes.begin(), ordered_boxes.end(),
+      [&score_box](const geometry_msgs::msg::PoseStamped & a,
+      const geometry_msgs::msg::PoseStamped & b) {
+        return score_box(a) > score_box(b);
+      });
     const auto in_table = [](const geometry_msgs::msg::PoseStamped & pose) {
         return pose.pose.position.x >= kTableXMin &&
                pose.pose.position.x <= kTableXMax &&
@@ -412,13 +657,32 @@ public:
         continue;
       }
 
+      // Add policy side preferences to the distance-based side choice.
+      // "inside" is the side facing the table centre, which is the primary
+      // side constructed above; "outside" is its opposite.
+      double inside_weight = policy.inside_weight;
+      double outside_weight = policy.outside_weight;
+      if (policy.loaded) {
+        for (const auto & rule : policy.pickup_rules) {
+          if (!pickup_rule_matches(rule, box_map) ||
+            !pickup_rule_active(rule, selected_count_) ||
+            (rule.last && !is_last_pick))
+          {
+            continue;
+          }
+          inside_weight += rule.inside_weight;
+          outside_weight += rule.outside_weight;
+        }
+      }
       bool use_alternate = !primary_ok;
       if (primary_ok && alternate_ok && robot_known) {
         const double dp = std::hypot(
-          approach.pose.position.x - robot_x, approach.pose.position.y - robot_y);
+          approach.pose.position.x - robot_x, approach.pose.position.y - robot_y) +
+          inside_weight;
         const double da = std::hypot(
           approach_alternate.pose.position.x - robot_x,
-          approach_alternate.pose.position.y - robot_y);
+          approach_alternate.pose.position.y - robot_y) +
+          outside_weight;
         use_alternate = da < dp;
       }
 
@@ -436,6 +700,21 @@ public:
         other_touch = chosen_touch;
       }
 
+      std::string pickup_group;
+      double group_priority = -std::numeric_limits<double>::infinity();
+      for (const auto & rule : policy.pickup_rules) {
+        if (!pickup_rule_matches(rule, box_map) ||
+          !pickup_rule_active(rule, selected_count_)) {
+          continue;
+        }
+        if (rule.deposit_group.empty() || (rule.last && !is_last_pick)) {
+          continue;
+        }
+        if (rule.priority >= group_priority) {
+          group_priority = rule.priority;
+          pickup_group = rule.deposit_group;
+        }
+      }
       attempted_.emplace_back(box_map.pose.position.x, box_map.pose.position.y);
       if (selected_pub_) {
         geometry_msgs::msg::PoseStamped selected;
@@ -446,11 +725,12 @@ public:
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected box at %.3f, %.3f; primary pre-grasp %.3f, %.3f; "
-        "alternate pre-grasp %.3f, %.3f (costmap ok=%d)",
+        "alternate pre-grasp %.3f, %.3f (costmap ok=%d, side weights in/out %.3f/%.3f, group=%s)",
         box_map.pose.position.x, box_map.pose.position.y,
         chosen_approach.pose.position.x, chosen_approach.pose.position.y,
         other_approach.pose.position.x, other_approach.pose.position.y,
-        other_ok ? 1 : 0);
+        other_ok ? 1 : 0, inside_weight, outside_weight,
+        pickup_group.empty() ? "-" : pickup_group.c_str());
       setOutput("approach", chosen_approach);
       setOutput("touch", chosen_touch);
       setOutput("approach_alternate", other_approach);
@@ -461,6 +741,7 @@ public:
       // Keeping a sane default lets a direct Grab at the touch pose proceed.
       setOutput("held_forward", kApproachOffset);
       setOutput("held_lateral", 0.0);
+      setOutput("pickup_group", pickup_group);
       return BT::NodeStatus::SUCCESS;
     }
 
@@ -484,6 +765,9 @@ private:
   std::mutex mutex_;
   std::condition_variable boxes_cv_;
   geometry_msgs::msg::PoseArray boxes_;
+  rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr scores_sub_;
+  std::vector<double> scores_;
+  int selected_count_{0};
   std::vector<std::pair<double, double>> attempted_;
 };
 
@@ -526,11 +810,18 @@ public:
         "held_forward", kDropRobotOffset, "picked box centre ahead of base_link"),
       BT::InputPort<double>(
         "held_lateral", 0.0, "picked box centre left of base_link"),
+      BT::InputPort<std::string>(
+        "box_policy", "", "YAML pickup/deposit priority policy"),
+      BT::InputPort<std::string>(
+        "pickup_group", "", "deposit affinity group of the picked box"),
+      BT::InputPort<geometry_msgs::msg::PoseStamped>(
+        "box_target", "picked box centre in map"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_box"),
+      BT::OutputPort<bool>("has_drop_alternate"),
     };
   }
 
@@ -543,12 +834,40 @@ public:
     getInput("held_forward", held_forward);
     getInput("held_lateral", held_lateral);
     const auto drop_config = parse_drop_config(spec);
+    std::string box_policy_path;
+    getInput("box_policy", box_policy_path);
+    const BoxPolicy policy = load_box_policy(box_policy_path);
+    std::string pickup_group;
+    getInput("pickup_group", pickup_group);
+    geometry_msgs::msg::PoseStamped selected_box;
+    bool selected_box_valid = false;
+    if (getInput("box_target", selected_box)) {
+      selected_box_valid = true;
+    }
     const auto & locations = drop_config.locations;
     const std::string & drop_frame = drop_config.frame;
     constexpr const char * map_frame = "map";  // navigation/costmap frame
     if (locations.empty()) {
       RCLCPP_WARN(node_->get_logger(), "No drop locations configured");
       return BT::NodeStatus::FAILURE;
+    }
+
+    std::vector<bool> drop_is_last(locations.size(), false);
+    std::vector<std::string> drop_required_side(locations.size(), "");
+    std::vector<std::string> drop_group(locations.size(), "");
+    for (const auto & rule : policy.drop_rules) {
+      if (rule.index < 0 || rule.index >= static_cast<int>(locations.size())) {
+        continue;
+      }
+      if (rule.last) {
+        drop_is_last[rule.index] = true;
+      }
+      if (!rule.required_side.empty()) {
+        drop_required_side[rule.index] = rule.required_side;
+      }
+      if (!rule.group.empty()) {
+        drop_group[rule.index] = rule.group;
+      }
     }
 
     geometry_msgs::msg::PoseArray boxes;
@@ -587,9 +906,96 @@ public:
       boxes_map.push_back(p);
     }
 
+    bool relax_groups = false;
+    {
+      bool strict_allowed = false;
+      for (size_t i = 0; i < locations.size(); ++i) {
+        if (std::find(used_.begin(), used_.end(), i) != used_.end()) {
+          continue;
+        }
+        if (pickup_group.empty()) {
+          if (drop_group[i].empty()) {
+            strict_allowed = true;
+          }
+        } else if (drop_group[i] == pickup_group) {
+          strict_allowed = true;
+        }
+      }
+      relax_groups = !pickup_group.empty() || !strict_allowed;
+      if (strict_allowed) {
+        relax_groups = false;
+      }
+    }
+
+    std::vector<size_t> location_order(locations.size());
     for (size_t i = 0; i < locations.size(); ++i) {
+      location_order[i] = i;
+    }
+    if (policy.loaded && selected_box_valid) {
+      geometry_msgs::msg::PoseStamped selected_map = selected_box;
+      if (selected_map.header.frame_id.empty()) {
+        selected_map.header.frame_id = map_frame;
+      }
+      try {
+        if (selected_map.header.frame_id != map_frame) {
+          selected_map = tf_buffer_->transform(selected_map, map_frame);
+        }
+      } catch (const tf2::TransformException &) {
+        selected_box_valid = false;
+      }
+      if (selected_box_valid) {
+        std::vector<double> distances(locations.size(), 1.0e9);
+        for (size_t i = 0; i < locations.size(); ++i) {
+          geometry_msgs::msg::PoseStamped target;
+          target.header.frame_id = drop_frame;
+          target.pose.position.x = locations[i].x;
+          target.pose.position.y = locations[i].y;
+          target.pose.orientation.z = std::sin(locations[i].yaw / 2.0);
+          target.pose.orientation.w = std::cos(locations[i].yaw / 2.0);
+          try {
+            const auto target_map = tf_buffer_->transform(target, map_frame);
+            distances[i] = std::hypot(
+              target_map.pose.position.x - selected_map.pose.position.x,
+              target_map.pose.position.y - selected_map.pose.position.y);
+          } catch (const tf2::TransformException &) {
+            // Keep original order for an inaccessible target.
+          }
+        }
+        std::stable_sort(
+          location_order.begin(), location_order.end(),
+          [&distances](size_t a, size_t b) {return distances[a] < distances[b];});
+      }
+    }
+
+    for (size_t i : location_order) {
       if (std::find(used_.begin(), used_.end(), i) != used_.end()) {
         continue;
+      }
+      if (drop_is_last[i]) {
+        bool nonlast_unused = false;
+        for (size_t j = 0; j < locations.size(); ++j) {
+          if (std::find(used_.begin(), used_.end(), j) == used_.end() &&
+            !drop_is_last[j])
+          {
+            nonlast_unused = true;
+            break;
+          }
+        }
+        if (nonlast_unused) {
+          continue;
+        }
+      }
+      // A pickup rule may bind a box to a group of depots.  Grouped depots
+      // are reserved for that group and are not silently used by ungrouped
+      // pickups.
+      if (!relax_groups) {
+        if (!pickup_group.empty()) {
+          if (drop_group[i] != pickup_group) {
+            continue;
+          }
+        } else if (!drop_group[i].empty()) {
+          continue;
+        }
       }
 
       // The list contains box centres. The listed angle is the box wall
@@ -673,30 +1079,56 @@ public:
       const double primary_clearance = drop_clearance(drop_map);
       const double alternate_clearance = drop_clearance(drop_alternate_map);
 
-      // Pick the side with usable table clearance before driving there.
-      // This avoids trying to rotate/drop from a side that is already
-      // pressed against the table edge.
-      if ((primary_occupied && !alternate_occupied) ||
-        (!alternate_occupied && alternate_clearance > primary_clearance + 0.05))
-      {
-        std::swap(drop_map, drop_alternate_map);
-        std::swap(drop_pre_map, drop_pre_alternate_map);
-        std::swap(primary_occupied, alternate_occupied);
-      }
-      if (!primary_occupied && !alternate_occupied && robot_known) {
-        const double primary_distance = std::hypot(
-          drop_map.pose.position.x - robot_x, drop_map.pose.position.y - robot_y);
-        const double alternate_distance = std::hypot(
-          drop_alternate_map.pose.position.x - robot_x,
-          drop_alternate_map.pose.position.y - robot_y);
-        if (alternate_distance + 0.20 < primary_distance) {
+      const std::string required_side = drop_required_side[i];
+      const bool required_active = !required_side.empty();
+      bool primary_inside = false;
+      if (required_active) {
+        const double primary_center_distance = std::hypot(
+          drop.pose.position.x - kTableCenterX, drop.pose.position.y - kTableCenterY);
+        const double alternate_center_distance = std::hypot(
+          drop_alternate.pose.position.x - kTableCenterX,
+          drop_alternate.pose.position.y - kTableCenterY);
+        primary_inside = primary_center_distance < alternate_center_distance;
+        bool required_use_alternate = false;
+        if (required_side == "alternate") {
+          required_use_alternate = true;
+        } else if (required_side == "inside") {
+          required_use_alternate = !primary_inside;
+        } else if (required_side == "outside") {
+          required_use_alternate = primary_inside;
+        }
+        if (required_use_alternate) {
           std::swap(drop_map, drop_alternate_map);
           std::swap(drop_pre_map, drop_pre_alternate_map);
+          std::swap(primary_occupied, alternate_occupied);
+        }
+      } else {
+        // Pick the side with usable table clearance before driving there.
+        // This avoids trying to rotate/drop from a side that is already
+        // pressed against the table edge.
+        if ((primary_occupied && !alternate_occupied) ||
+          (!alternate_occupied && alternate_clearance > primary_clearance + 0.05))
+        {
+          std::swap(drop_map, drop_alternate_map);
+          std::swap(drop_pre_map, drop_pre_alternate_map);
+          std::swap(primary_occupied, alternate_occupied);
+        }
+        if (!primary_occupied && !alternate_occupied && robot_known) {
+          const double primary_distance = std::hypot(
+            drop_map.pose.position.x - robot_x, drop_map.pose.position.y - robot_y);
+          const double alternate_distance = std::hypot(
+            drop_alternate_map.pose.position.x - robot_x,
+            drop_alternate_map.pose.position.y - robot_y);
+          if (alternate_distance + 0.20 < primary_distance) {
+            std::swap(drop_map, drop_alternate_map);
+            std::swap(drop_pre_map, drop_pre_alternate_map);
+          }
         }
       }
       if (primary_occupied) {
         continue;
       }
+      const bool has_drop_alternate = !required_active && !alternate_occupied;
 
       used_.push_back(i);
       setOutput("drop", drop_map);
@@ -704,16 +1136,20 @@ public:
       setOutput("drop_pre", drop_pre_map);
       setOutput("drop_pre_alternate", drop_pre_alternate_map);
       setOutput("drop_box", target_map);
+      setOutput("has_drop_alternate", has_drop_alternate);
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
         "primary yaw %.2f, alternate yaw %.2f; clearance %.2f/%.2f; "
-        "held fwd %.3f lat %.3f",
+        "held fwd %.3f lat %.3f required_side=%s group=%s has_alternate=%d",
         i, locations[i].x, locations[i].y,
         drop_map.pose.position.x, drop_map.pose.position.y,
         tf2::getYaw(drop_map.pose.orientation),
         tf2::getYaw(drop_alternate_map.pose.orientation),
-        primary_clearance, alternate_clearance, held_forward, held_lateral);
+        primary_clearance, alternate_clearance, held_forward, held_lateral,
+        required_side.empty() ? "any" : required_side.c_str(),
+        pickup_group.empty() ? "-" : pickup_group.c_str(),
+        has_drop_alternate ? 1 : 0);
       return BT::NodeStatus::SUCCESS;
     }
 
