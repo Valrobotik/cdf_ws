@@ -22,7 +22,7 @@
 
           <Fallback name="BoxApproach">
             <Sequence>
-              <Timeout msec="60000">
+              <Timeout msec="45000">
                 <NavigateToPose goal="{approach}"/>
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
@@ -47,7 +47,7 @@
               <!-- Always create clearance after a failed primary approach;
                    the alternate side may not exist. -->
 <Sequence>
-                <SelectEscape distance="0.20" escape="{escape}"/>
+                <SelectEscape distance="0.35" escape="{escape}"/>
                 <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
                     max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
               </Sequence>
