@@ -439,7 +439,7 @@ public:
       std::lock_guard<std::mutex> lock(deposited_mutex_);
       deposited = deposited_;
     }
-    constexpr double kDepositedClearance = 0.40;
+    constexpr double kDepositedClearance = 0.35;
     const auto near_deposited = [&](const geometry_msgs::msg::PoseStamped & p) {
         for (const auto & d : deposited) {
           if (std::hypot(
@@ -970,6 +970,9 @@ public:
       }
     }
 
+    bool used_group_fallback = false;
+    for (int group_pass = 0; group_pass < 2 && !used_group_fallback; ++group_pass) {
+    const bool relax_group = group_pass > 0;
     for (size_t i : location_order) {
       if (std::find(used_.begin(), used_.end(), i) != used_.end()) {
         continue;
@@ -991,12 +994,14 @@ public:
       // A pickup rule may bind a box to a group of depots.  Grouped depots
       // are reserved for that group and are not silently used by ungrouped
       // pickups.
-      if (!pickup_group.empty()) {
-        if (drop_group[i] != pickup_group) {
+      if (!relax_group) {
+        if (!pickup_group.empty()) {
+          if (drop_group[i] != pickup_group) {
+            continue;
+          }
+        } else if (!drop_group[i].empty()) {
           continue;
         }
-      } else if (!drop_group[i].empty()) {
-        continue;
       }
 
       // The list contains box centres. The listed angle is the desired box
@@ -1221,6 +1226,13 @@ public:
       setOutput("drop_via", drop_via);
       setOutput("allow_retreat", !final_drop);
       setOutput("has_drop_alternate", has_drop_alternate);
+      if (relax_group) {
+        used_group_fallback = true;
+        RCLCPP_WARN(
+          node_->get_logger(),
+          "No free depot for pickup group '%s'; using any free non-final depot",
+          pickup_group.empty() ? "-" : pickup_group.c_str());
+      }
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
@@ -1239,6 +1251,7 @@ public:
         "Retreat point %.3f, %.3f", retreat_map.pose.position.x,
         retreat_map.pose.position.y);
       return BT::NodeStatus::SUCCESS;
+    }
     }
 
     RCLCPP_WARN(node_->get_logger(), "All drop locations are occupied");
@@ -1671,6 +1684,83 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 };
 
+class RequireSelectedObstacle : public BT::SyncActionNode
+{
+public:
+  RequireSelectedObstacle(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    sub_node_ = std::make_shared<rclcpp::Node>("require_selected_obstacle_sub_node");
+    costmap_ = std::make_shared<CostmapCache>(sub_node_);
+    sub_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    sub_executor_->add_node(sub_node_);
+    sub_thread_ = std::thread([this]() {sub_executor_->spin();});
+  }
+
+  ~RequireSelectedObstacle() override
+  {
+    sub_executor_->cancel();
+    if (sub_thread_.joinable()) {
+      sub_thread_.join();
+    }
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<geometry_msgs::msg::PoseStamped>("box_target"),
+      BT::InputPort<double>("timeout", 2.5, "seconds to wait for live box obstacle"),
+    };
+  }
+
+  BT::NodeStatus tick() override
+  {
+    geometry_msgs::msg::PoseStamped target;
+    double timeout = 2.5;
+    if (!getInput("box_target", target)) {
+      return BT::NodeStatus::FAILURE;
+    }
+    getInput("timeout", timeout);
+    const auto deadline = std::chrono::steady_clock::now() +
+      std::chrono::duration<double>(timeout);
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (costmap_->ready()) {
+        bool observed = false;
+        for (double dx : {-0.06, 0.0, 0.06}) {
+          for (double dy : {-0.06, 0.0, 0.06}) {
+            if (costmap_->is_lethal(
+                target.pose.position.x + dx, target.pose.position.y + dy))
+            {
+              observed = true;
+              break;
+            }
+          }
+          if (observed) {
+            break;
+          }
+        }
+        if (observed) {
+          return BT::NodeStatus::SUCCESS;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    RCLCPP_WARN(
+      node_->get_logger(),
+      "Selected box is not in the live costmap at %.2f, %.2f; refusing alternate-side route",
+      target.pose.position.x, target.pose.position.y);
+    return BT::NodeStatus::FAILURE;
+  }
+
+private:
+  nav2::LifecycleNode::SharedPtr node_;
+  rclcpp::Node::SharedPtr sub_node_;
+  std::shared_ptr<CostmapCache> costmap_;
+  std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sub_executor_;
+  std::thread sub_thread_;
+};
+
 class SelectEscape : public BT::SyncActionNode
 {
 public:
@@ -1932,6 +2022,7 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<MeasureHeld>("MeasureHeld");
   factory.registerNodeType<HasRetreat>("HasRetreat");
   factory.registerNodeType<SelectEscape>("SelectEscape");
+  factory.registerNodeType<RequireSelectedObstacle>("RequireSelectedObstacle");
   factory.registerNodeType<AlwaysSucceed>("AlwaysSucceed");
   factory.registerNodeType<Grab>("Grab");
 }

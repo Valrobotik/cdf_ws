@@ -11,8 +11,8 @@
 # Deposit rules: index, group, last, required_side (inside, outside, primary,
 # alternate).  Grouped depots are reserved for the matching pickup group, and
 # the selected depot is the nearest unoccupied one in that group.  This
-# example sends the left pair to depots 0/1 and the last central vertical box
-# to depot 2 from the wall-interior (alternate) side.
+# example sends the left pair to depots 0/1 and the last central vertical
+# box to depot 3 from the wall-interior side; other boxes use free depots.
 
 pickup:
   total_picks: 5

@@ -51,6 +51,7 @@
                 <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
                     max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
               </Sequence>
+              <RequireSelectedObstacle box_target="{box_target}" timeout="2.5"/>
               <HasAlternate has_alternate="{has_alternate}"/>
               <Timeout msec="30000">
                 <NavigateToPose goal="{approach_alternate}"/>
