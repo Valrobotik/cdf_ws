@@ -147,11 +147,6 @@
                     max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
               </Sequence>
               </Fallback>
-              <Sequence>
-                <SelectEscape distance="0.20" escape="{escape}"/>
-                <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
-                    max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
-              </Sequence>
             </Sequence>
             <AlwaysSucceed/>
           </Fallback>
