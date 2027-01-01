@@ -970,9 +970,6 @@ public:
       }
     }
 
-    bool used_group_fallback = false;
-    for (int group_pass = 0; group_pass < 2 && !used_group_fallback; ++group_pass) {
-    const bool relax_group = group_pass > 0;
     for (size_t i : location_order) {
       if (std::find(used_.begin(), used_.end(), i) != used_.end()) {
         continue;
@@ -994,14 +991,12 @@ public:
       // A pickup rule may bind a box to a group of depots.  Grouped depots
       // are reserved for that group and are not silently used by ungrouped
       // pickups.
-      if (!relax_group) {
-        if (!pickup_group.empty()) {
-          if (drop_group[i] != pickup_group) {
-            continue;
-          }
-        } else if (!drop_group[i].empty()) {
+      if (!pickup_group.empty()) {
+        if (drop_group[i] != pickup_group) {
           continue;
         }
+      } else if (!drop_group[i].empty()) {
+        continue;
       }
 
       // The list contains box centres. The listed angle is the desired box
@@ -1226,13 +1221,6 @@ public:
       setOutput("drop_via", drop_via);
       setOutput("allow_retreat", !final_drop);
       setOutput("has_drop_alternate", has_drop_alternate);
-      if (relax_group) {
-        used_group_fallback = true;
-        RCLCPP_WARN(
-          node_->get_logger(),
-          "No free depot for pickup group '%s'; using any free non-final depot",
-          pickup_group.empty() ? "-" : pickup_group.c_str());
-      }
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
@@ -1251,7 +1239,6 @@ public:
         "Retreat point %.3f, %.3f", retreat_map.pose.position.x,
         retreat_map.pose.position.y);
       return BT::NodeStatus::SUCCESS;
-    }
     }
 
     RCLCPP_WARN(node_->get_logger(), "All drop locations are occupied");
@@ -1591,7 +1578,7 @@ public:
       pose_.position.x - best_pose.position.x);
     double face_normal = box_yaw;
     double best_alignment = -2.0;
-    for (int k = 0; k < 4; ++k) {
+    for (int k : {1, 3}) {
       const double candidate = box_yaw + k * (M_PI / 2.0);
       const double alignment = std::cos(candidate - to_robot);
       if (alignment > best_alignment) {
