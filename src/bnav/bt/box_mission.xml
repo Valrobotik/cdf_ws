@@ -27,21 +27,12 @@
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <Fallback>
-                <Sequence>
-                  <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
-                      box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                  <Grab enable="true" service_name="/vacuum/front"/>
-                </Sequence>
-                <!-- If centring times out at the touch pose, try the vacuum
-                     directly, then measure the compensated held offset. -->
-                <Sequence>
-                  <Grab enable="true" service_name="/vacuum/front"/>
-                  <MeasureHeld box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                </Sequence>
-              </Fallback>
+              <Sequence>
+                <CenterGrasp offset="0.225" tolerance="0.02" yaw_tolerance="0.04"
+                    timeout="4.0" box="{box_target}" held_forward="{held_forward}"
+                    held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                <Grab enable="true" service_name="/vacuum/front"/>
+              </Sequence>
             </Sequence>
             <Sequence>
               <!-- Always create clearance after a failed primary approach;
@@ -58,21 +49,12 @@
               </Timeout>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <Fallback>
-                <Sequence>
-                  <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
-                      box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                  <Grab enable="true" service_name="/vacuum/front"/>
-                </Sequence>
-                <!-- If centring times out at the touch pose, try the vacuum
-                     directly, then measure the compensated held offset. -->
-                <Sequence>
-                  <Grab enable="true" service_name="/vacuum/front"/>
-                  <MeasureHeld box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                </Sequence>
-              </Fallback>
+              <Sequence>
+                <CenterGrasp offset="0.225" tolerance="0.02" yaw_tolerance="0.04"
+                    timeout="4.0" box="{box_target}" held_forward="{held_forward}"
+                    held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                <Grab enable="true" service_name="/vacuum/front"/>
+              </Sequence>
             </Sequence>
             <Sequence>
               <!-- Short closed-loop recovery when Nav2 cannot reach either
@@ -80,21 +62,12 @@
               <DriveToGoal goal="{approach}" timeout="25.0" tolerance="0.06" max_distance="1.0" min_margin="0.04"/>
               <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
                   max_distance="0.30" min_margin="0.04"/>
-              <Fallback>
-                <Sequence>
-                  <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
-                      box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                  <Grab enable="true" service_name="/vacuum/front"/>
-                </Sequence>
-                <!-- If centring times out at the touch pose, try the vacuum
-                     directly, then measure the compensated held offset. -->
-                <Sequence>
-                  <Grab enable="true" service_name="/vacuum/front"/>
-                  <MeasureHeld box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                </Sequence>
-              </Fallback>
+              <Sequence>
+                <CenterGrasp offset="0.225" tolerance="0.02" yaw_tolerance="0.04"
+                    timeout="4.0" box="{box_target}" held_forward="{held_forward}"
+                    held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                <Grab enable="true" service_name="/vacuum/front"/>
+              </Sequence>
             </Sequence>
           </Fallback>
 

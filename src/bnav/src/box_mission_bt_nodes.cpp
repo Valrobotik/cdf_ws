@@ -1504,6 +1504,7 @@ public:
     return {
       BT::InputPort<double>("offset", 0.225, "box centre ahead of base_link"),
       BT::InputPort<double>("tolerance", 0.015, "lateral tolerance"),
+      BT::InputPort<double>("yaw_tolerance", 0.05, "heading tolerance"),
       BT::InputPort<double>("timeout", 5.0, "seconds"),
       BT::InputPort<geometry_msgs::msg::PoseStamped>("box", "selected box fallback"),
       BT::OutputPort<double>("held_forward", "measured box centre ahead of base_link"),
@@ -1516,6 +1517,7 @@ public:
   {
     getInput("offset", offset_);
     getInput("tolerance", tolerance_);
+    getInput("yaw_tolerance", yaw_tolerance_);
     getInput("timeout", timeout_);
     target_valid_ = getInput("box", target_).has_value();
     start_ = std::chrono::steady_clock::now();
@@ -1579,15 +1581,38 @@ public:
     const double forward = std::cos(yaw) * dx + std::sin(yaw) * dy;
     const double lateral = -std::sin(yaw) * dx + std::cos(yaw) * dy;
 
-    if (std::abs(lateral) < tolerance_ && std::abs(forward - offset_) < 0.02) {
+    // Square the robot to the box face that is currently nearest the cup.
+    // A vacuum grab is locked in by a fixed joint, so do not attach at an
+    // arbitrary approach angle.  Only the heading is corrected here; the
+    // measured forward/lateral offset is still preserved.
+    const double box_yaw = tf2::getYaw(best_pose.orientation);
+    const double to_robot = std::atan2(
+      pose_.position.y - best_pose.position.y,
+      pose_.position.x - best_pose.position.x);
+    double face_normal = box_yaw;
+    double best_alignment = -2.0;
+    for (int k = 0; k < 4; ++k) {
+      const double candidate = box_yaw + k * (M_PI / 2.0);
+      const double alignment = std::cos(candidate - to_robot);
+      if (alignment > best_alignment) {
+        best_alignment = alignment;
+        face_normal = candidate;
+      }
+    }
+    const double desired_yaw = std::remainder(face_normal + M_PI, 2.0 * M_PI);
+    const double yaw_error = std::remainder(desired_yaw - yaw, 2.0 * M_PI);
+
+    if (std::abs(lateral) < tolerance_ && std::abs(forward - offset_) < 0.02 &&
+      std::abs(yaw_error) < yaw_tolerance_)
+    {
       stop();
       setOutput("held_forward", forward);
       setOutput("held_lateral", lateral);
       setOutput(
         "held_yaw", std::remainder(tf2::getYaw(best_pose.orientation) - yaw, 2.0 * M_PI));
       RCLCPP_INFO(
-        node_->get_logger(), "CenterGrasp aligned lateral %.3f forward %.3f",
-        lateral, forward);
+        node_->get_logger(), "CenterGrasp aligned lateral %.3f forward %.3f yaw_error %.3f",
+        lateral, forward, yaw_error);
       return BT::NodeStatus::SUCCESS;
     }
 
@@ -1596,6 +1621,7 @@ public:
     cmd.header.frame_id = "base_link";
     cmd.twist.linear.x = std::clamp(0.8 * (forward - offset_), -0.05, 0.05);
     cmd.twist.linear.y = std::clamp(0.8 * lateral, -0.05, 0.05);
+    cmd.twist.angular.z = std::clamp(1.2 * yaw_error, -0.6, 0.6);
     cmd_pub_->publish(cmd);
     return BT::NodeStatus::RUNNING;
   }
@@ -1626,6 +1652,7 @@ private:
   bool pose_valid_{false};
   double offset_{0.225};
   double tolerance_{0.015};
+  double yaw_tolerance_{0.05};
   double timeout_{5.0};
   std::chrono::steady_clock::time_point start_{};
 };
