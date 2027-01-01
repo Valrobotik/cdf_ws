@@ -46,14 +46,14 @@ pickup:
         y_min: 0.0
         y_max: 2.0
 
-    # Reserve the central vertical stack on the table-left/top side of the
-    # pair for the last pickup.  Using a fixed side avoids selecting the
-    # jitter-shifted stack whose final route crosses depot 3.
+    # Reserve the center-left vertical stack for the last pickup.
     - name: last_vertical_near_centre
       last: true
       deposit_group: last
       choose_nearest: [1.5, 1.5]
       match:
+        x_min: 1.2
+        x_max: 1.8
         orientation: vertical
 
 deposits:
@@ -63,9 +63,9 @@ deposits:
       group: left_pair
     - index: 1
       group: left_pair
-    # The last vertical box keeps depot 2 and is placed from the wall-interior
-    # (alternate) side so the robot finishes inside the wall it built.
-    - index: 2
+    # Depot 3 is reserved for the last center-leftmost vertical box and is
+    # approached from the wall-interior side (the gap between depots 2/4).
+    - index: 3
       group: last
       last: true
-      required_side: alternate
+      required_side: primary

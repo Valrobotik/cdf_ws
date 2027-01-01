@@ -21,8 +21,8 @@ def polygon(points):
     return msg
 
 
-BASE_INFLATION_RADIUS = 0.23
-HELD_INFLATION_RADIUS = 0.33
+BASE_INFLATION_RADIUS = 0.15
+HELD_INFLATION_RADIUS = 0.22
 
 BASE_FOOTPRINT = polygon([
     # Chassis plus wheels and the front suction cup: full body width, not a

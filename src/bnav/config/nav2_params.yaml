@@ -40,12 +40,12 @@ controller_server:
       vx_max: 0.7
       vx_min: -0.25
       vy_max: 0.7
-      wz_max: 2.5
+      wz_max: 3.0
       ax_max: 4.0
       ax_min: -4.0
       ay_max: 4.0
       ay_min: -4.0
-      az_max: 4.5
+      az_max: 5.0
       iteration_count: 1
       prune_distance: 1.7
       transform_tolerance: 0.5
@@ -190,10 +190,10 @@ velocity_smoother:
     scale_velocities: false
     feedback: "OPEN_LOOP"
     # [x, y, theta] y limits matter here since this is holonomic
-    max_velocity: [0.7, 0.7, 2.5]
-    min_velocity: [-0.35, -0.7, -2.5]
-    max_accel: [3.5, 3.5, 4.0]
-    max_decel: [-3.5, -3.5, -4.0]
+    max_velocity: [0.7, 0.7, 3.0]
+    min_velocity: [-0.35, -0.7, -3.0]
+    max_accel: [3.5, 3.5, 5.0]
+    max_decel: [-3.5, -3.5, -5.0]
     odom_topic: /odom
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
@@ -275,8 +275,8 @@ global_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 5.0
-        inflation_radius: 0.23
+        cost_scaling_factor: 2.0
+        inflation_radius: 0.15
 
 keepout_filter_mask_server:
   ros__parameters:
@@ -332,8 +332,8 @@ local_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 5.0
-        inflation_radius: 0.23
+        cost_scaling_factor: 2.0
+        inflation_radius: 0.15
 
       # Add "obstacle_layer" to plugin
       # obstacle_layer:

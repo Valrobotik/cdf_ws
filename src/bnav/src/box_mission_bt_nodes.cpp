@@ -84,6 +84,12 @@ public:
     return cost_at(x, y) >= 99;
   }
 
+  bool ready() const
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return have_;
+  }
+
 private:
   std::shared_ptr<rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>> sub_;
   mutable std::mutex mutex_;
@@ -833,6 +839,7 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_box"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("retreat"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_via"),
       BT::OutputPort<bool>("allow_retreat", "do a post-drop backup after the final drop"),
       BT::OutputPort<bool>("has_drop_alternate"),
     };
@@ -992,8 +999,13 @@ public:
 
       // The list contains box centres. The listed angle is the desired box
       // wall/long-axis direction. Compensate the measured box yaw relative to
-      // the base link so the actual held box, not just the base, lands aligned.
-      const double yaw = locations[i].yaw - held_yaw;
+      // the base link. Canonicalize to [0, pi) because the box is symmetric,
+      // so the primary/alternate side cannot flip between equivalent poses.
+      double held_yaw_eff = std::fmod(held_yaw, M_PI);
+      if (held_yaw_eff < 0.0) {
+        held_yaw_eff += M_PI;
+      }
+      const double yaw = locations[i].yaw - held_yaw_eff;
 
       const auto robot_pose_for = [&](double heading, double extra) {
           geometry_msgs::msg::PoseStamped pose;
@@ -1184,6 +1196,7 @@ public:
         // instead of retreating away from it, so the robot finishes inside.
         retreat_map = drop_map;
       }
+      geometry_msgs::msg::PoseStamped drop_via = drop_map;
       used_.push_back(i);
       setOutput("drop", drop_map);
       setOutput("drop_alternate", drop_alternate_map);
@@ -1191,6 +1204,7 @@ public:
       setOutput("drop_pre_alternate", drop_pre_alternate_map);
       setOutput("drop_box", target_map);
       setOutput("retreat", retreat_map);
+      setOutput("drop_via", drop_via);
       setOutput("allow_retreat", !final_drop);
       setOutput("has_drop_alternate", has_drop_alternate);
       RCLCPP_INFO(
@@ -1643,6 +1657,111 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 };
 
+class SelectEscape : public BT::SyncActionNode
+{
+public:
+  SelectEscape(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    sub_node_ = std::make_shared<rclcpp::Node>("select_escape_sub_node");
+    costmap_ = std::make_shared<CostmapCache>(sub_node_);
+    sub_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    sub_executor_->add_node(sub_node_);
+    sub_thread_ = std::thread([this]() {sub_executor_->spin();});
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+  }
+
+  ~SelectEscape() override
+  {
+    sub_executor_->cancel();
+    if (sub_thread_.joinable()) {
+      sub_thread_.join();
+    }
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<double>("distance", 0.25, "metres to move to clearer space"),
+      BT::OutputPort<geometry_msgs::msg::PoseStamped>("escape", "clear escape pose"),
+    };
+  }
+
+  BT::NodeStatus tick() override
+  {
+    double distance = 0.25;
+    getInput("distance", distance);
+    if (!costmap_->ready()) {
+      return BT::NodeStatus::FAILURE;
+    }
+    geometry_msgs::msg::PoseStamped escape;
+    try {
+      const auto tf = tf_buffer_->lookupTransform("map", "base_link", tf2::TimePointZero);
+      const double x = tf.transform.translation.x;
+      const double y = tf.transform.translation.y;
+      const double yaw = tf2::getYaw(tf.transform.rotation);
+      escape.header.frame_id = "map";
+      escape.header.stamp = node_->now();
+      escape.pose.position.z = 0.0;
+      escape.pose.orientation = tf.transform.rotation;
+      double best_score = 1.0e9;
+      for (int k = 0; k < 24; ++k) {
+        const double angle = 2.0 * M_PI * k / 24.0;
+        const double tx = x + distance * std::cos(angle);
+        const double ty = y + distance * std::sin(angle);
+        const double edge = kRobotSafetyMargin + 0.02;
+        if (tx < edge || tx > kTableXMax - edge || ty < edge || ty > kTableYMax - edge) {
+          continue;
+        }
+        double max_cost = 0.0;
+        bool blocked = false;
+        for (int step = 1; step <= 4; ++step) {
+          const double t = 0.25 * step;
+          const int cost = costmap_->cost_at(x + t * (tx - x), y + t * (ty - y));
+          if (cost >= 99) {
+            blocked = true;
+            break;
+          }
+          max_cost = std::max(max_cost, static_cast<double>(cost));
+        }
+        if (blocked) {
+          continue;
+        }
+        // Strongly prefer clearance; only break ties toward reversing.
+        const double deviation = std::abs(
+          std::remainder(angle - (yaw + M_PI), 2.0 * M_PI));
+        const double score = max_cost + 2.0 * deviation;
+        if (score < best_score) {
+          best_score = score;
+          escape.pose.position.x = tx;
+          escape.pose.position.y = ty;
+        }
+      }
+      if (best_score > 1.0e8) {
+        return BT::NodeStatus::FAILURE;
+      }
+      setOutput("escape", escape);
+      RCLCPP_INFO(
+        node_->get_logger(), "Selected escape %.2f, %.2f (score %.1f)",
+        escape.pose.position.x, escape.pose.position.y, best_score);
+      return BT::NodeStatus::SUCCESS;
+    } catch (const tf2::TransformException &) {
+      return BT::NodeStatus::FAILURE;
+    }
+  }
+
+private:
+  nav2::LifecycleNode::SharedPtr node_;
+  rclcpp::Node::SharedPtr sub_node_;
+  std::shared_ptr<CostmapCache> costmap_;
+  std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sub_executor_;
+  std::thread sub_thread_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+};
+
 class AlwaysSucceed : public BT::SyncActionNode
 {
 public:
@@ -1774,6 +1893,7 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<CenterGrasp>("CenterGrasp");
   factory.registerNodeType<MeasureHeld>("MeasureHeld");
   factory.registerNodeType<HasRetreat>("HasRetreat");
+  factory.registerNodeType<SelectEscape>("SelectEscape");
   factory.registerNodeType<AlwaysSucceed>("AlwaysSucceed");
   factory.registerNodeType<Grab>("Grab");
 }

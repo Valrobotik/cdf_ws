@@ -7,7 +7,7 @@
         # Box (lying on its long side)
         box_length: 0.32
         box_width: 0.11
-        footprint_padding: 0.04       # extra margin on top of the Nav2 inflation layer
+        footprint_padding: 0.02       # extra margin on top of the Nav2 inflation layer
         robot_pose_topic: /pose        # ArUco robot pose fallback
         robot_base_frame: base_link    # TF fallback for the robot pose
         attached_topic: /vacuum/front/attached
