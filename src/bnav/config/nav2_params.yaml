@@ -250,8 +250,16 @@ global_costmap:
       footprint: "[[0.175,0.140],[0.175,-0.140],[-0.160,-0.140],[-0.160,0.140]]"
       footprint_padding: 0.0
 
-      plugins: ["box_layer", "inflation_layer"]
+      plugins: ["static_layer", "box_layer", "inflation_layer"]
       filters: ["keepout_filter"]
+
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        enabled: True
+        map_topic: "/map"
+        map_subscribe_transient_local: True
+
+
 
       keepout_filter:
         plugin: "nav2_costmap_2d::KeepoutFilter"
@@ -299,8 +307,16 @@ local_costmap:
       footprint: "[[0.175,0.140],[0.175,-0.140],[-0.160,-0.140],[-0.160,0.140]]"
       footprint_padding: 0.0
 
-      plugins: ["box_layer", "inflation_layer"]
+      plugins: ["static_layer", "box_layer", "inflation_layer"]
       filters: ["keepout_filter"]
+
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        enabled: True
+        map_topic: "/map"
+        map_subscribe_transient_local: True
+
+
 
       keepout_filter:
         plugin: "nav2_costmap_2d::KeepoutFilter"

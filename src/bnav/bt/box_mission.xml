@@ -16,6 +16,7 @@
               pickup_group="{pickup_group}"
               held_forward="{held_forward}"
               held_lateral="{held_lateral}"
+              held_yaw="{held_yaw}"
               box_policy="{box_policy}"
               drop_config="{drop_locations}"/>
 
@@ -30,12 +31,16 @@
                 <Sequence>
                   <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
                       box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}"/>
+                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                   <Grab enable="true" service_name="/vacuum/front"/>
                 </Sequence>
                 <!-- If centring times out at the touch pose, try the vacuum
-                     directly instead of discarding a reachable box. -->
-                <Grab enable="true" service_name="/vacuum/front"/>
+                     directly, then measure the compensated held offset. -->
+                <Sequence>
+                  <Grab enable="true" service_name="/vacuum/front"/>
+                  <MeasureHeld box="{box_target}" held_forward="{held_forward}"
+                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                </Sequence>
               </Fallback>
             </Sequence>
             <Sequence>
@@ -53,12 +58,16 @@
                 <Sequence>
                   <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
                       box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}"/>
+                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                   <Grab enable="true" service_name="/vacuum/front"/>
                 </Sequence>
                 <!-- If centring times out at the touch pose, try the vacuum
-                     directly instead of discarding a reachable box. -->
-                <Grab enable="true" service_name="/vacuum/front"/>
+                     directly, then measure the compensated held offset. -->
+                <Sequence>
+                  <Grab enable="true" service_name="/vacuum/front"/>
+                  <MeasureHeld box="{box_target}" held_forward="{held_forward}"
+                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                </Sequence>
               </Fallback>
             </Sequence>
             <Sequence>
@@ -71,29 +80,38 @@
                 <Sequence>
                   <CenterGrasp offset="0.225" tolerance="0.02" timeout="2.5"
                       box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}"/>
+                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                   <Grab enable="true" service_name="/vacuum/front"/>
                 </Sequence>
                 <!-- If centring times out at the touch pose, try the vacuum
-                     directly instead of discarding a reachable box. -->
-                <Grab enable="true" service_name="/vacuum/front"/>
+                     directly, then measure the compensated held offset. -->
+                <Sequence>
+                  <Grab enable="true" service_name="/vacuum/front"/>
+                  <MeasureHeld box="{box_target}" held_forward="{held_forward}"
+                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                </Sequence>
               </Fallback>
             </Sequence>
           </Fallback>
 
-          <!-- Clear the pickup stack before planning to the drop.  Without
-               this the start pose can remain inside the inflated costmap of
-               the stack just grasped. -->
-          <BackUp backup_dist="0.10" backup_speed="0.20"
-              time_allowance="10.0" disable_collision_checks="true"/>
+          <!-- Return to the validated pre-grasp point instead of reversing
+               along the current heading.  An angled heading can reverse into
+               the inflation of a neighbouring stack. -->
+          <Fallback name="PickupRetreat">
+            <DriveToGoal goal="{approach}" timeout="8.0" tolerance="0.06"
+                max_distance="0.50" min_margin="0.04" yaw_tolerance="0.20"/>
+            <BackUp backup_dist="0.10" backup_speed="0.20"
+                time_allowance="10.0" disable_collision_checks="true"/>
+          </Fallback>
 
           <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
               drop_box="{drop_box}" drop_config="{drop_locations}"
               box_policy="{box_policy}" has_drop_alternate="{has_drop_alternate}"
               pickup_group="{pickup_group}"
               box_target="{box_target}"
-              retreat="{retreat}"
-              held_forward="{held_forward}" held_lateral="{held_lateral}"/>
+              retreat="{retreat}" allow_retreat="{allow_retreat}"
+              held_forward="{held_forward}" held_lateral="{held_lateral}"
+              held_yaw="{held_yaw}"/>
           <Fallback name="DropNavigation">
             <Timeout msec="30000">
               <NavigateToPose goal="{drop}"/>
@@ -111,8 +129,20 @@
               max_distance="0.40" yaw_tolerance="0.05"/>
           <Grab enable="false" service_name="/vacuum/front"/>
           <CountDrop drop_count="{drop_count}" drop_box="{drop_box}"/>
-          <DriveToGoal goal="{retreat}" timeout="10.0" tolerance="0.05"
-              max_distance="0.80" min_margin="0.04" yaw_tolerance="0.20"/>
+          <Fallback name="PostDropRetreat">
+            <Sequence>
+              <HasRetreat allow_retreat="{allow_retreat}"/>
+              <Fallback>
+                <DriveToGoal goal="{retreat}" timeout="10.0" tolerance="0.05"
+                    max_distance="0.80" min_margin="0.04" yaw_tolerance="0.20"/>
+                <BackUp backup_dist="0.10" backup_speed="0.20"
+                    time_allowance="10.0" disable_collision_checks="true"/>
+              </Fallback>
+              <BackUp backup_dist="0.10" backup_speed="0.20"
+                  time_allowance="10.0" disable_collision_checks="true"/>
+            </Sequence>
+            <AlwaysSucceed/>
+          </Fallback>
         </Sequence>
         </RetryUntilSuccessful>
       </Sequence>

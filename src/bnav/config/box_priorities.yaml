@@ -41,13 +41,13 @@ pickup:
         y_min: 0.0
         y_max: 2.0
 
-    # Reserve the leftmost of the two central vertical stacks for the last
-    # pickup.  The centre target is biased left so the x-jittered left stack
-    # wins over the right stack.
+    # Reserve the central vertical stack on the table-left/top side of the
+    # pair for the last pickup.  Using a fixed side avoids selecting the
+    # jitter-shifted stack whose final route crosses depot 3.
     - name: last_vertical_near_centre
       last: true
       deposit_group: last
-      choose_nearest: [1.0, 1.0]
+      choose_nearest: [1.5, 1.5]
       match:
         orientation: vertical
 

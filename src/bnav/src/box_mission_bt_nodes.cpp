@@ -119,6 +119,7 @@ constexpr double kTableXMin = 0.0;          // playable table bounds used to rej
 constexpr double kTableXMax = 3.0;          // an unreachable alternate side
 constexpr double kTableYMin = 0.0;
 constexpr double kTableYMax = 2.0;
+constexpr double kRobotSafetyMargin = 0.20;  // base_link minimum distance from an edge
 
 DropConfig parse_drop_config(const std::string & spec)
 {
@@ -340,6 +341,7 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("box_target"),
       BT::OutputPort<double>("held_forward", "default box-centre offset"),
       BT::OutputPort<double>("held_lateral", "default box-centre offset"),
+      BT::OutputPort<double>("held_yaw", "measured box yaw relative to base_link"),
     };
   }
 
@@ -595,10 +597,10 @@ public:
         return score_box(a) > score_box(b);
       });
     const auto in_table = [](const geometry_msgs::msg::PoseStamped & pose) {
-        return pose.pose.position.x >= kTableXMin &&
-               pose.pose.position.x <= kTableXMax &&
-               pose.pose.position.y >= kTableYMin &&
-               pose.pose.position.y <= kTableYMax;
+        return pose.pose.position.x >= kTableXMin + kRobotSafetyMargin &&
+               pose.pose.position.x <= kTableXMax - kRobotSafetyMargin &&
+               pose.pose.position.y >= kTableYMin + kRobotSafetyMargin &&
+               pose.pose.position.y <= kTableYMax - kRobotSafetyMargin;
       };
 
     for (const auto & box_map : ordered_boxes) {
@@ -747,6 +749,7 @@ public:
       // Keeping a sane default lets a direct Grab at the touch pose proceed.
       setOutput("held_forward", kApproachOffset);
       setOutput("held_lateral", 0.0);
+      setOutput("held_yaw", -M_PI / 2.0);
       setOutput("pickup_group", pickup_group);
       return BT::NodeStatus::SUCCESS;
     }
@@ -816,6 +819,8 @@ public:
         "held_forward", kDropRobotOffset, "picked box centre ahead of base_link"),
       BT::InputPort<double>(
         "held_lateral", 0.0, "picked box centre left of base_link"),
+      BT::InputPort<double>(
+        "held_yaw", -M_PI / 2.0, "picked box yaw relative to base_link"),
       BT::InputPort<std::string>(
         "box_policy", "", "YAML pickup/deposit priority policy"),
       BT::InputPort<std::string>(
@@ -828,6 +833,7 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_pre_alternate"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_box"),
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("retreat"),
+      BT::OutputPort<bool>("allow_retreat", "do a post-drop backup after the final drop"),
       BT::OutputPort<bool>("has_drop_alternate"),
     };
   }
@@ -838,8 +844,10 @@ public:
     getInput("drop_config", spec);
     double held_forward = kDropRobotOffset;
     double held_lateral = 0.0;
+    double held_yaw = -M_PI / 2.0;
     getInput("held_forward", held_forward);
     getInput("held_lateral", held_lateral);
+    getInput("held_yaw", held_yaw);
     const auto drop_config = parse_drop_config(spec);
     std::string box_policy_path;
     getInput("box_policy", box_policy_path);
@@ -982,11 +990,10 @@ public:
         continue;
       }
 
-      // The list contains box centres. The listed angle is the box wall
-      // direction; the robot/box drop heading is +90 degrees from it, and the
-      // robot base stands one gripper offset behind the box. Keep this
-      // heading exact; the alternates are only used as navigation fallbacks.
-      const double yaw = locations[i].yaw + M_PI / 2.0;
+      // The list contains box centres. The listed angle is the desired box
+      // wall/long-axis direction. Compensate the measured box yaw relative to
+      // the base link so the actual held box, not just the base, lands aligned.
+      const double yaw = locations[i].yaw - held_yaw;
 
       const auto robot_pose_for = [&](double heading, double extra) {
           geometry_msgs::msg::PoseStamped pose;
@@ -1021,8 +1028,8 @@ public:
         target.header.frame_id = drop_frame;
         target.pose.position.x = locations[i].x;
         target.pose.position.y = locations[i].y;
-        target.pose.orientation.z = std::sin(yaw / 2.0);
-        target.pose.orientation.w = std::cos(yaw / 2.0);
+        target.pose.orientation.z = std::sin(locations[i].yaw / 2.0);
+        target.pose.orientation.w = std::cos(locations[i].yaw / 2.0);
         target_map = tf_buffer_->transform(target, map_frame);
       } catch (const tf2::TransformException &) {
         continue;
@@ -1125,17 +1132,21 @@ public:
           drop_map.pose.position.x - target_map.pose.position.x);
         const double retreat_radius = kDropRobotOffset + 0.30;
         double best_angle_cost = 1.0e9;
-        for (int k = 0; k < 24; ++k) {
-          const double angle = base_angle + 2.0 * M_PI * k / 24.0;
+        double best_fallback_clearance = -1.0;
+        geometry_msgs::msg::PoseStamped fallback_retreat = drop_map;
+        // Only consider the half-circle behind the box.  A point on the
+        // far side would require driving through the just-deposited box.
+        for (int k = -6; k <= 6; ++k) {
+          const double angle = base_angle + k * (M_PI / 12.0);
           const double x = target_map.pose.position.x + retreat_radius * std::cos(angle);
           const double y = target_map.pose.position.y + retreat_radius * std::sin(angle);
-          if (x < 0.20 || x > kTableXMax - 0.20 ||
-            y < 0.20 || y > kTableYMax - 0.20 ||
+          if (x < kRobotSafetyMargin + 0.02 || x > kTableXMax - kRobotSafetyMargin - 0.02 ||
+            y < kRobotSafetyMargin + 0.02 || y > kTableYMax - kRobotSafetyMargin - 0.02 ||
             costmap_->is_lethal(x, y))
           {
             continue;
           }
-          bool clear = true;
+          double min_clearance = 1.0e9;
           for (const auto & box : boxes_map) {
             if (std::hypot(
                 box.pose.position.x - target_map.pose.position.x,
@@ -1143,22 +1154,27 @@ public:
             {
               continue;
             }
-            if (std::hypot(box.pose.position.x - x, box.pose.position.y - y) < 0.50) {
-              clear = false;
-              break;
+            min_clearance = std::min(
+              min_clearance,
+              std::hypot(box.pose.position.x - x, box.pose.position.y - y));
+          }
+          geometry_msgs::msg::PoseStamped candidate = drop_map;
+          candidate.pose.position.x = x;
+          candidate.pose.position.y = y;
+          if (min_clearance >= 0.50) {
+            // Prefer the direction closest to straight behind the deposit.
+            const double deviation = std::abs(std::remainder(angle - base_angle, 2.0 * M_PI));
+            if (deviation < best_angle_cost) {
+              best_angle_cost = deviation;
+              retreat_map = candidate;
             }
+          } else if (min_clearance > best_fallback_clearance) {
+            best_fallback_clearance = min_clearance;
+            fallback_retreat = candidate;
           }
-          if (!clear) {
-            continue;
-          }
-          // Prefer the direction closest to straight behind the deposit.
-          const double deviation = std::abs(std::remainder(angle - base_angle, 2.0 * M_PI));
-          if (deviation < best_angle_cost) {
-            best_angle_cost = deviation;
-            retreat_map.pose.position.x = x;
-            retreat_map.pose.position.y = y;
-            retreat_map.pose.orientation = drop_map.pose.orientation;
-          }
+        }
+        if (best_angle_cost > 1.0e8 && best_fallback_clearance >= 0.0) {
+          retreat_map = fallback_retreat;
         }
       }
 
@@ -1175,6 +1191,7 @@ public:
       setOutput("drop_pre_alternate", drop_pre_alternate_map);
       setOutput("drop_box", target_map);
       setOutput("retreat", retreat_map);
+      setOutput("allow_retreat", !final_drop);
       setOutput("has_drop_alternate", has_drop_alternate);
       RCLCPP_INFO(
         node_->get_logger(),
@@ -1278,7 +1295,7 @@ public:
     getInput("max_distance", max_distance_);
     getInput("min_margin", min_margin_);
     getInput("yaw_tolerance", yaw_tolerance_);
-    const double margin = min_margin_;
+    const double margin = std::max(min_margin_, kRobotSafetyMargin);
     if (goal_.pose.position.x < margin || goal_.pose.position.x > 3.0 - margin ||
       goal_.pose.position.y < margin || goal_.pose.position.y > 2.0 - margin)
     {
@@ -1330,7 +1347,7 @@ public:
         return BT::NodeStatus::FAILURE;
       }
     }
-    const double margin = min_margin_;
+    const double margin = std::max(min_margin_, kRobotSafetyMargin);
     if (pose_.position.x < margin || pose_.position.x > 3.0 - margin ||
       pose_.position.y < margin || pose_.position.y > 2.0 - margin)
     {
@@ -1450,6 +1467,7 @@ public:
       BT::InputPort<geometry_msgs::msg::PoseStamped>("box", "selected box fallback"),
       BT::OutputPort<double>("held_forward", "measured box centre ahead of base_link"),
       BT::OutputPort<double>("held_lateral", "measured box centre left of base_link"),
+      BT::OutputPort<double>("held_yaw", "measured box yaw relative to base_link"),
     };
   }
 
@@ -1524,6 +1542,8 @@ public:
       stop();
       setOutput("held_forward", forward);
       setOutput("held_lateral", lateral);
+      setOutput(
+        "held_yaw", std::remainder(tf2::getYaw(best_pose.orientation) - yaw, 2.0 * M_PI));
       RCLCPP_INFO(
         node_->get_logger(), "CenterGrasp aligned lateral %.3f forward %.3f",
         lateral, forward);
@@ -1567,6 +1587,89 @@ private:
   double tolerance_{0.015};
   double timeout_{5.0};
   std::chrono::steady_clock::time_point start_{};
+};
+
+class MeasureHeld : public BT::SyncActionNode
+{
+public:
+  MeasureHeld(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<geometry_msgs::msg::PoseStamped>("box", "grasped box target in map"),
+      BT::OutputPort<double>("held_forward", "box centre ahead of base_link"),
+      BT::OutputPort<double>("held_lateral", "box centre left of base_link"),
+      BT::OutputPort<double>("held_yaw", "box yaw relative to base_link"),
+    };
+  }
+
+  BT::NodeStatus tick() override
+  {
+    geometry_msgs::msg::PoseStamped box;
+    if (!getInput("box", box)) {
+      return BT::NodeStatus::FAILURE;
+    }
+    try {
+      const auto tf = tf_buffer_->lookupTransform("map", "base_link", tf2::TimePointZero);
+      const double robot_yaw = tf2::getYaw(tf.transform.rotation);
+      const double dx = box.pose.position.x - tf.transform.translation.x;
+      const double dy = box.pose.position.y - tf.transform.translation.y;
+      const double forward = std::cos(robot_yaw) * dx + std::sin(robot_yaw) * dy;
+      const double lateral = -std::sin(robot_yaw) * dx + std::cos(robot_yaw) * dy;
+      const double held_yaw = std::remainder(
+        tf2::getYaw(box.pose.orientation) - robot_yaw, 2.0 * M_PI);
+      setOutput("held_forward", forward);
+      setOutput("held_lateral", lateral);
+      setOutput("held_yaw", held_yaw);
+      RCLCPP_INFO(
+        node_->get_logger(),
+        "Measured held offset fwd %.3f lat %.3f yaw %.3f", forward, lateral, held_yaw);
+      return BT::NodeStatus::SUCCESS;
+    } catch (const tf2::TransformException &) {
+      return BT::NodeStatus::FAILURE;
+    }
+  }
+
+private:
+  nav2::LifecycleNode::SharedPtr node_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+};
+
+class AlwaysSucceed : public BT::SyncActionNode
+{
+public:
+  AlwaysSucceed(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf) {}
+
+  static BT::PortsList providedPorts() {return {};}
+  BT::NodeStatus tick() override {return BT::NodeStatus::SUCCESS;}
+};
+
+class HasRetreat : public BT::ConditionNode
+{
+public:
+  HasRetreat(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::ConditionNode(name, conf) {}
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<bool>("allow_retreat", true, "post-drop backup allowed")};
+  }
+
+  BT::NodeStatus tick() override
+  {
+    bool allow = false;
+    getInput("allow_retreat", allow);
+    return allow ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
 };
 
 class CountDrop : public BT::SyncActionNode
@@ -1669,5 +1772,8 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<CountDrop>("CountDrop");
   factory.registerNodeType<DriveToGoal>("DriveToGoal");
   factory.registerNodeType<CenterGrasp>("CenterGrasp");
+  factory.registerNodeType<MeasureHeld>("MeasureHeld");
+  factory.registerNodeType<HasRetreat>("HasRetreat");
+  factory.registerNodeType<AlwaysSucceed>("AlwaysSucceed");
   factory.registerNodeType<Grab>("Grab");
 }
