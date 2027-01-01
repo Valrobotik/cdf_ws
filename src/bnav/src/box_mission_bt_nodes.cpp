@@ -900,12 +900,14 @@ public:
 
     double robot_x = 0.0;
     double robot_y = 0.0;
+    double robot_yaw = 0.0;
     bool robot_known = false;
     try {
       const auto robot = tf_buffer_->lookupTransform(
         map_frame, "base_link", tf2::TimePointZero);
       robot_x = robot.transform.translation.x;
       robot_y = robot.transform.translation.y;
+      robot_yaw = tf2::getYaw(robot.transform.rotation);
       robot_known = true;
     } catch (const tf2::TransformException &) {
       // Proximity preference is optional.
@@ -1122,7 +1124,15 @@ public:
           const double alternate_distance = std::hypot(
             drop_alternate_map.pose.position.x - robot_x,
             drop_alternate_map.pose.position.y - robot_y);
-          if (alternate_distance + 0.20 < primary_distance) {
+          const double primary_yaw_error = std::abs(std::remainder(
+            tf2::getYaw(drop_map.pose.orientation) - robot_yaw, 2.0 * M_PI));
+          const double alternate_yaw_error = std::abs(std::remainder(
+            tf2::getYaw(drop_alternate_map.pose.orientation) - robot_yaw, 2.0 * M_PI));
+          const double primary_score = primary_distance + 0.50 * primary_yaw_error -
+            0.15 * drop_clearance(drop_map);
+          const double alternate_score = alternate_distance + 0.50 * alternate_yaw_error -
+            0.15 * drop_clearance(drop_alternate_map);
+          if (alternate_score + 0.10 < primary_score) {
             std::swap(drop_map, drop_alternate_map);
             std::swap(drop_pre_map, drop_pre_alternate_map);
           }
@@ -1142,7 +1152,8 @@ public:
         const double base_angle = std::atan2(
           drop_map.pose.position.y - target_map.pose.position.y,
           drop_map.pose.position.x - target_map.pose.position.x);
-        const double retreat_radius = kDropRobotOffset + 0.30;
+        const double retreat_radii[] = {
+          kDropRobotOffset + 0.30, kDropRobotOffset + 0.18, kDropRobotOffset + 0.10};
         double best_angle_cost = 1.0e9;
         double best_fallback_clearance = -1.0;
         geometry_msgs::msg::PoseStamped fallback_retreat = drop_map;
@@ -1150,39 +1161,42 @@ public:
         // far side would require driving through the just-deposited box.
         for (int k = -6; k <= 6; ++k) {
           const double angle = base_angle + k * (M_PI / 12.0);
-          const double x = target_map.pose.position.x + retreat_radius * std::cos(angle);
-          const double y = target_map.pose.position.y + retreat_radius * std::sin(angle);
-          if (x < kRobotSafetyMargin + 0.02 || x > kTableXMax - kRobotSafetyMargin - 0.02 ||
-            y < kRobotSafetyMargin + 0.02 || y > kTableYMax - kRobotSafetyMargin - 0.02 ||
-            costmap_->is_lethal(x, y))
-          {
-            continue;
-          }
-          double min_clearance = 1.0e9;
-          for (const auto & box : boxes_map) {
-            if (std::hypot(
-                box.pose.position.x - target_map.pose.position.x,
-                box.pose.position.y - target_map.pose.position.y) < kDropClearance)
+          for (double retreat_radius : retreat_radii) {
+            const double x = target_map.pose.position.x + retreat_radius * std::cos(angle);
+            const double y = target_map.pose.position.y + retreat_radius * std::sin(angle);
+            if (x < kRobotSafetyMargin + 0.02 || x > kTableXMax - kRobotSafetyMargin - 0.02 ||
+              y < kRobotSafetyMargin + 0.02 || y > kTableYMax - kRobotSafetyMargin - 0.02 ||
+              costmap_->is_lethal(x, y))
             {
               continue;
             }
-            min_clearance = std::min(
-              min_clearance,
-              std::hypot(box.pose.position.x - x, box.pose.position.y - y));
-          }
-          geometry_msgs::msg::PoseStamped candidate = drop_map;
-          candidate.pose.position.x = x;
-          candidate.pose.position.y = y;
-          if (min_clearance >= 0.50) {
-            // Prefer the direction closest to straight behind the deposit.
-            const double deviation = std::abs(std::remainder(angle - base_angle, 2.0 * M_PI));
-            if (deviation < best_angle_cost) {
-              best_angle_cost = deviation;
-              retreat_map = candidate;
+            double min_clearance = 1.0e9;
+            for (const auto & box : boxes_map) {
+              if (std::hypot(
+                  box.pose.position.x - target_map.pose.position.x,
+                  box.pose.position.y - target_map.pose.position.y) < kDropClearance)
+              {
+                continue;
+              }
+              min_clearance = std::min(
+                min_clearance,
+                std::hypot(box.pose.position.x - x, box.pose.position.y - y));
             }
-          } else if (min_clearance > best_fallback_clearance) {
-            best_fallback_clearance = min_clearance;
-            fallback_retreat = candidate;
+            geometry_msgs::msg::PoseStamped candidate = drop_map;
+            candidate.pose.position.x = x;
+            candidate.pose.position.y = y;
+            if (min_clearance >= 0.50) {
+              // Prefer straight behind the deposit, then the shortest radius
+              // that still clears the table edge.
+              const double deviation = std::abs(std::remainder(angle - base_angle, 2.0 * M_PI));
+              if (deviation < best_angle_cost - 1.0e-6) {
+                best_angle_cost = deviation;
+                retreat_map = candidate;
+              }
+            } else if (min_clearance > best_fallback_clearance) {
+              best_fallback_clearance = min_clearance;
+              fallback_retreat = candidate;
+            }
           }
         }
         if (best_angle_cost > 1.0e8 && best_fallback_clearance >= 0.0) {
@@ -1740,7 +1754,31 @@ public:
         }
       }
       if (best_score > 1.0e8) {
-        return BT::NodeStatus::FAILURE;
+        // No perfect candidate.  Still move straight away from the robot's
+        // heading (or toward the table centre if that would leave the table)
+        // instead of leaving the robot beside the box.
+        geometry_msgs::msg::PoseStamped fallback;
+        fallback.header = escape.header;
+        fallback.pose.orientation = escape.pose.orientation;
+        const double reverse_angle = yaw + M_PI;
+        const double edge = kRobotSafetyMargin + 0.02;
+        double fx = x + 0.18 * std::cos(reverse_angle);
+        double fy = y + 0.18 * std::sin(reverse_angle);
+        if (fx < edge || fx > kTableXMax - edge ||
+          fy < edge || fy > kTableYMax - edge)
+        {
+          const double to_center = std::atan2(
+            kTableCenterY - y, kTableCenterX - x);
+          fx = x + 0.18 * std::cos(to_center);
+          fy = y + 0.18 * std::sin(to_center);
+        }
+        fallback.pose.position.x = std::clamp(fx, edge, kTableXMax - edge);
+        fallback.pose.position.y = std::clamp(fy, edge, kTableYMax - edge);
+        setOutput("escape", fallback);
+        RCLCPP_WARN(
+          node_->get_logger(), "No perfect escape; using straight-away fallback %.2f, %.2f",
+          fallback.pose.position.x, fallback.pose.position.y);
+        return BT::NodeStatus::SUCCESS;
       }
       setOutput("escape", escape);
       RCLCPP_INFO(
