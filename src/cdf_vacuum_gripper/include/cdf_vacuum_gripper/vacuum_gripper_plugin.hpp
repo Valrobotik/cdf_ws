@@ -66,6 +66,7 @@ private:
   bool requestEnable_{false};
   bool responseReady_{false};
   bool attachPending_{false};
+  bool releasePending_{false};
   bool responseSuccess_{false};
   std::string responseMessage_;
 };

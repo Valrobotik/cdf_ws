@@ -186,6 +186,22 @@ void VacuumGripper::PreUpdate(
     return;
   }
 
+  if (releasePending_) {
+    // The detachable joint removal requested in the previous step has now
+    // been processed.  Only now report the release to the service caller.
+    heldStone_ = gz::sim::kNullEntity;
+    jointEntities_.clear();
+    std_msgs::msg::Bool attached;
+    attached.data = false;
+    attached_pub_->publish(attached);
+    responseSuccess_ = true;
+    responseMessage_ = "Stone released";
+    responseReady_ = true;
+    releasePending_ = false;
+    cv_.notify_all();
+    return;
+  }
+
   if (requestEnable_) {
     if (heldStone_ != gz::sim::kNullEntity) {
       responseSuccess_ = true;
@@ -285,11 +301,11 @@ void VacuumGripper::PreUpdate(
       }
       jointEntities_.clear();
       heldStone_ = gz::sim::kNullEntity;
-      std_msgs::msg::Bool attached;
-      attached.data = false;
-      attached_pub_->publish(attached);
-      responseSuccess_ = true;
-      responseMessage_ = "Stone released";
+      releasePending_ = true;
+      // Response is completed on the next PreUpdate, after the removal has
+      // been applied.  This keeps the service reply aligned with the actual
+      // physical release.
+      return;
     }
   }
 
