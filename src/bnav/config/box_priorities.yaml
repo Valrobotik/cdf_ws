@@ -1,13 +1,18 @@
 # Pickup/deposit priorities for the box mission.
 #
-# Coordinates in pickup rules are map-frame metres.  Rules are scored by
-# adding their priority (plus the optional dynamic score for the same rule
-# index from /box_mission/pickup_scores, std_msgs/Float64MultiArray) and then
-# subtracting the distance to the robot.  Higher scores win.
+# Pickup rules: name, priority, only_before_pick, last, deposit_group,
+# match {x_min,x_max,y_min,y_max,orientation}, side_weights
+# {inside,outside}, choose_nearest [x,y].  Coordinates are map-frame metres.
+# A rule scores priority + dynamic score - robot distance; higher wins.
+# /box_mission/pickup_scores (Float64MultiArray) adds one value per rule in
+# YAML order.  Side weights alter the approach distance; "inside" faces the
+# table centre, "outside" is the opposite side.
 #
-# Pickup side weights are added to the approach distance: "inside" is the side
-# of the box facing the table centre, "outside" is the opposite side.  A
-# negative weight prefers that side.
+# Deposit rules: index, group, last, required_side (inside, outside, primary,
+# alternate).  Grouped depots are reserved for the matching pickup group, and
+# the selected depot is the nearest unoccupied one in that group.  This
+# example sends the left pair to depots 0/1 and the last central vertical box
+# to depot 2 from the wall-interior (alternate) side.
 
 pickup:
   total_picks: 5

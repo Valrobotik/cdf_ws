@@ -171,6 +171,19 @@ ros2 launch cdf_bringup sim_bringup.launch.py sim:=true mission:=box \
   rviz:=false image_view:=true stones:=full box_offset:=0.05 box_yaw:=0.05 box_seed:=123
 ```
 
+## Priorités de pickups et de dépôts
+
+```bash
+# Autre fichier de politique
+ros2 launch cdf_bringup sim_bringup.launch.py sim:=true mission:=box \
+  rviz:=false image_view:=true stones:=full \
+  box_policy:=$HOME/my_box_priorities.yaml
+
+# Sans politique
+ros2 launch cdf_bringup sim_bringup.launch.py sim:=true mission:=box \
+  rviz:=false image_view:=true stones:=full box_policy:=""
+```
+
 ## Aspiration (simulation)
 
 ```bash

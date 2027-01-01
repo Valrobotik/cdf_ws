@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Lifecycle node: turn detected box-tag poses into box poses in the map frame."""
+"""Lifecycle node: turn detected box-tag poses into box poses in the map frame.
+
+Boxes are located from horizontal top/bottom tags and from vertical side tags
+on the four long faces. Side tags use the same marker ID, remove the half
+cross-section (0.056 m) along the tag normal, and use the horizontal in-plane
+axis as the box long axis.
+"""
 import math
 
 import rclpy
