@@ -439,7 +439,7 @@ public:
       std::lock_guard<std::mutex> lock(deposited_mutex_);
       deposited = deposited_;
     }
-    constexpr double kDepositedClearance = 0.35;
+    constexpr double kDepositedClearance = 0.30;
     const auto near_deposited = [&](const geometry_msgs::msg::PoseStamped & p) {
         for (const auto & d : deposited) {
           if (std::hypot(
@@ -636,11 +636,12 @@ public:
           touch.pose.orientation.w = std::cos(yaw / 2.0);
           return touch;
         };
+      const double approach_distance = is_last_pick ? 0.0 : kPreGraspDistance;
       const auto make_approach = [&](const geometry_msgs::msg::PoseStamped & touch,
           double nx_side, double ny_side) {
           geometry_msgs::msg::PoseStamped approach = touch;
-          approach.pose.position.x += kPreGraspDistance * nx_side;
-          approach.pose.position.y += kPreGraspDistance * ny_side;
+          approach.pose.position.x += approach_distance * nx_side;
+          approach.pose.position.y += approach_distance * ny_side;
           return approach;
         };
 
@@ -964,9 +965,15 @@ public:
             // Keep original order for an inaccessible target.
           }
         }
+        // Ungrouped pickups take the farther free depot first so the middle
+        // 45-degree boxes do not leave a fresh stack beside the next pickup.
+        // Grouped pickups still take the nearest matching depot.
+        const bool far_first = pickup_group.empty();
         std::stable_sort(
           location_order.begin(), location_order.end(),
-          [&distances](size_t a, size_t b) {return distances[a] < distances[b];});
+          [&distances, far_first](size_t a, size_t b) {
+            return far_first ? distances[a] > distances[b] : distances[a] < distances[b];
+          });
       }
     }
 
@@ -1698,6 +1705,57 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 };
 
+class PickupClearanceOk : public BT::SyncActionNode
+{
+public:
+  PickupClearanceOk(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
+  }
+
+  static BT::PortsList providedPorts() {return {};}
+
+  BT::NodeStatus tick() override
+  {
+    try {
+      const auto tf = tf_buffer_->lookupTransform("map", "base_link", tf2::TimePointZero);
+      const double x = tf.transform.translation.x;
+      const double y = tf.transform.translation.y;
+      const double yaw = tf2::getYaw(tf.transform.rotation);
+      const double c = std::cos(yaw);
+      const double s = std::sin(yaw);
+      const std::pair<double, double> held_points[] = {
+        {0.270, 0.160}, {0.270, -0.160}, {0.160, -0.160}, {0.160, -0.140},
+        {-0.160, -0.140}, {-0.160, 0.140}, {0.160, 0.140}, {0.160, 0.160}};
+      constexpr double edge = 0.12;
+      for (const auto & point : held_points) {
+        const double wx = x + c * point.first - s * point.second;
+        const double wy = y + s * point.first + c * point.second;
+        if (wx < edge || wx > kTableXMax - edge ||
+          wy < edge || wy > kTableYMax - edge)
+        {
+          RCLCPP_INFO(
+            node_->get_logger(),
+            "Held footprint leaves table at %.2f, %.2f; clearing edge before drop",
+            wx, wy);
+          return BT::NodeStatus::FAILURE;
+        }
+      }
+      return BT::NodeStatus::SUCCESS;
+    } catch (const tf2::TransformException &) {
+      return BT::NodeStatus::FAILURE;
+    }
+  }
+
+private:
+  nav2::LifecycleNode::SharedPtr node_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+};
+
 class RequireSelectedObstacle : public BT::SyncActionNode
 {
 public:
@@ -2037,6 +2095,7 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<HasRetreat>("HasRetreat");
   factory.registerNodeType<SelectEscape>("SelectEscape");
   factory.registerNodeType<RequireSelectedObstacle>("RequireSelectedObstacle");
+  factory.registerNodeType<PickupClearanceOk>("PickupClearanceOk");
   factory.registerNodeType<AlwaysSucceed>("AlwaysSucceed");
   factory.registerNodeType<Grab>("Grab");
 }

@@ -21,8 +21,12 @@ def polygon(points):
     return msg
 
 
-BASE_INFLATION_RADIUS = 0.15
+BASE_INFLATION_RADIUS = 0.23
 HELD_INFLATION_RADIUS = 0.22
+# The global costmap is used for planning; keep paths away from finished
+# stacks.  The local/MPPI costmap keeps the tighter radii that produced
+# stable control near edges and gates.
+GLOBAL_INFLATION_RADIUS = 0.34
 
 BASE_FOOTPRINT = polygon([
     # Chassis plus wheels and the front suction cup: full body width, not a
@@ -68,10 +72,13 @@ class DynamicFootprint(Node):
         self.create_timer(0.5, self.publish_footprint)
         self.get_logger().info('Dynamic footprint node started')
 
-    def set_inflation_radius(self, radius):
-        for client in self.param_clients:
+    def set_inflation_radius(self, local_radius, global_radius=None):
+        if global_radius is None:
+            global_radius = local_radius
+        for index, client in enumerate(self.param_clients):
             if not client.service_is_ready():
                 continue
+            radius = global_radius if index == 1 else local_radius
             request = SetParameters.Request()
             request.parameters = [Parameter(
                 name='inflation_layer.inflation_radius',
@@ -86,13 +93,15 @@ class DynamicFootprint(Node):
             self.set_inflation_radius(0.01)
         else:
             self.set_inflation_radius(
-                HELD_INFLATION_RADIUS if self.attached else BASE_INFLATION_RADIUS)
+                HELD_INFLATION_RADIUS if self.attached else BASE_INFLATION_RADIUS,
+                GLOBAL_INFLATION_RADIUS)
 
     def on_attached(self, msg):
         if msg.data != self.attached:
             self.attached = msg.data
             self.set_inflation_radius(
-                HELD_INFLATION_RADIUS if self.attached else BASE_INFLATION_RADIUS)
+                HELD_INFLATION_RADIUS if self.attached else BASE_INFLATION_RADIUS,
+                GLOBAL_INFLATION_RADIUS)
             self.get_logger().info(
                 f"Footprint switched to "
                 f"{'carrying a box' if self.attached else 'base'}")
