@@ -949,6 +949,7 @@ public:
       }
       if (selected_box_valid) {
         std::vector<double> distances(locations.size(), 1.0e9);
+        std::vector<double> target_ys(locations.size(), 0.0);
         for (size_t i = 0; i < locations.size(); ++i) {
           geometry_msgs::msg::PoseStamped target;
           target.header.frame_id = drop_frame;
@@ -961,18 +962,20 @@ public:
             distances[i] = std::hypot(
               target_map.pose.position.x - selected_map.pose.position.x,
               target_map.pose.position.y - selected_map.pose.position.y);
+            target_ys[i] = target_map.pose.position.y;
           } catch (const tf2::TransformException &) {
             // Keep original order for an inaccessible target.
           }
         }
-        // Ungrouped pickups take the farther free depot first so the middle
-        // 45-degree boxes do not leave a fresh stack beside the next pickup.
-        // Grouped pickups still take the nearest matching depot.
-        const bool far_first = pickup_group.empty();
+        // Ungrouped middle pickups use the higher map-side 45-degree depot
+        // first.  That keeps the lower 45-degree depot empty until the next
+        // lower pickup has been collected.  Grouped pickups still use the
+        // nearest matching depot.
+        const bool prefer_upper = pickup_group.empty();
         std::stable_sort(
           location_order.begin(), location_order.end(),
-          [&distances, far_first](size_t a, size_t b) {
-            return far_first ? distances[a] > distances[b] : distances[a] < distances[b];
+          [&distances, &target_ys, prefer_upper](size_t a, size_t b) {
+            return prefer_upper ? target_ys[a] > target_ys[b] : distances[a] < distances[b];
           });
       }
     }
@@ -1705,6 +1708,34 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 };
 
+class SetCorrectedHeld : public BT::SyncActionNode
+{
+public:
+  SetCorrectedHeld(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf) {}
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<double>("held_lateral", 0.0, "measured lateral offset"),
+      BT::OutputPort<double>("held_forward", "corrected held forward offset"),
+      BT::OutputPort<double>("held_yaw", "corrected held yaw"),
+    };
+  }
+
+  BT::NodeStatus tick() override
+  {
+    double lateral = 0.0;
+    getInput("held_lateral", lateral);
+    // The vacuum plugin places the long face 55 mm ahead of the cup link,
+    // which is 0.160 m ahead of base_link, and turns the long axis across
+    // the robot heading.
+    setOutput("held_forward", 0.215);
+    setOutput("held_yaw", M_PI / 2.0);
+    return BT::NodeStatus::SUCCESS;
+  }
+};
+
 class PickupClearanceOk : public BT::SyncActionNode
 {
 public:
@@ -2096,6 +2127,7 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<SelectEscape>("SelectEscape");
   factory.registerNodeType<RequireSelectedObstacle>("RequireSelectedObstacle");
   factory.registerNodeType<PickupClearanceOk>("PickupClearanceOk");
+  factory.registerNodeType<SetCorrectedHeld>("SetCorrectedHeld");
   factory.registerNodeType<AlwaysSucceed>("AlwaysSucceed");
   factory.registerNodeType<Grab>("Grab");
 }

@@ -32,6 +32,7 @@
                     timeout="4.0" box="{box_target}" held_forward="{held_forward}"
                     held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                 <Grab enable="true" service_name="/vacuum/front"/>
+                <SetCorrectedHeld held_forward="{held_forward}" held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
               </Sequence>
               <Sequence>
                 <!-- Visual final approach from the current pose. -->
@@ -39,6 +40,7 @@
                     timeout="8.0" box="{box_target}" held_forward="{held_forward}"
                     held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                 <Grab enable="true" service_name="/vacuum/front"/>
+                <SetCorrectedHeld held_forward="{held_forward}" held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
               </Sequence>
             </Fallback>
             <Sequence>
@@ -62,12 +64,14 @@
                       timeout="4.0" box="{box_target}" held_forward="{held_forward}"
                       held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                   <Grab enable="true" service_name="/vacuum/front"/>
+                  <SetCorrectedHeld held_forward="{held_forward}" held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                 </Sequence>
                 <Sequence>
                   <CenterGrasp offset="0.225" tolerance="0.02" yaw_tolerance="0.04"
                       timeout="8.0" box="{box_target}" held_forward="{held_forward}"
                       held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                   <Grab enable="true" service_name="/vacuum/front"/>
+                  <SetCorrectedHeld held_forward="{held_forward}" held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
                 </Sequence>
               </Fallback>
             </Sequence>
