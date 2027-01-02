@@ -4,7 +4,7 @@
        vacuum-corrected hold offsets. -->
   <BehaviorTree ID="GraspHere">
     <Sequence>
-      <CenterGrasp offset="{approach_offset}" tolerance="0.02" yaw_tolerance="0.04"
+      <CenterGrasp offset="{approach_offset}" tolerance="0.006" yaw_tolerance="0.04"
           timeout="{grasp_timeout}" box="{box}"
           held_forward="{held_forward}"
           held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>

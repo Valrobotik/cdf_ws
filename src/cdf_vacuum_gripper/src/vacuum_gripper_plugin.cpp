@@ -222,6 +222,9 @@ void VacuumGripper::PreUpdate(
           // top box at its pre-grab height so its ArUco tag is not raised.
           const auto targetPose = gz::sim::worldPose(stone, ecm);
           const auto cupPose = gz::sim::worldPose(cupLink_, ecm);
+          RCLCPP_INFO(
+            node_->get_logger(), "Vacuum attach distance %.3f m",
+            (targetPose.Pos() - cupPose.Pos()).Length());
           const auto rotateVec = [](const gz::math::Quaterniond & q,
             const gz::math::Vector3d & v)
             {

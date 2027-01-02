@@ -1625,7 +1625,8 @@ public:
     const double desired_yaw = std::remainder(face_normal + M_PI, 2.0 * M_PI);
     const double yaw_error = std::remainder(desired_yaw - yaw, 2.0 * M_PI);
 
-    if (std::abs(lateral) < tolerance_ && std::abs(forward - offset_) < 0.02 &&
+    if (std::abs(lateral) < tolerance_ &&
+      std::abs(forward - offset_) < tolerance_ &&
       std::abs(yaw_error) < yaw_tolerance_)
     {
       stop();

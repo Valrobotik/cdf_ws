@@ -109,6 +109,8 @@ public:
     blackboard_->set<std::chrono::milliseconds>("wait_for_service_timeout", 60000ms);
     blackboard_->set("drop_locations", drop_locations_);
     blackboard_->set("box_policy", box_policy_);
+    blackboard_->set<double>("approach_offset", mission.approach_offset);
+    blackboard_->set<double>("drop_robot_offset", mission.drop_robot_offset);
     blackboard_->set<int>("drop_count", 0);
 
     executor_.add_node(node_->get_node_base_interface());

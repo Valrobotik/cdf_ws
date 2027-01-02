@@ -25,7 +25,7 @@ mission:
     center_x: 1.5
     center_y: 1.0
   geometry:
-    approach_offset: 0.225
+    approach_offset: 0.215
     pre_grasp_distance: 0.20
     attempt_tolerance: 0.08
     drop_clearance: 0.25
