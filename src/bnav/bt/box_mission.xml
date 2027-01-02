@@ -1,138 +1,219 @@
 <root BTCPP_format="4" main_tree_to_execute="BoxMission">
+
+  <!-- One reusable final grasp: align visually, attach, and record the
+       vacuum-corrected hold offsets. -->
+  <BehaviorTree ID="GraspHere">
+    <Sequence>
+      <CenterGrasp offset="{approach_offset}" tolerance="0.02" yaw_tolerance="0.04"
+          timeout="{grasp_timeout}" box="{box}"
+          held_forward="{held_forward}"
+          held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+      <Grab enable="true" service_name="/vacuum/front"/>
+      <SetCorrectedHeld held_forward="{held_forward}"
+          held_lateral="{held_lateral}" held_yaw="{held_yaw}"
+          drop_offset="{drop_robot_offset}"/>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- Navigation to a pickup pre-grasp, final drive to the touch pose, then
+       grasp.  If the primary route fails, retry the visual grasp from the
+       current pose.  The same subtree is used for either side of the box. -->
+  <BehaviorTree ID="ApproachAndGrasp">
+    <Fallback>
+      <Sequence>
+        <Timeout msec="15000">
+          <NavigateToPose goal="{approach}"/>
+        </Timeout>
+        <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
+            max_distance="0.30" min_margin="0.04"/>
+        <SubTree ID="GraspHere" box="{box}" grasp_timeout="4.0"
+            held_forward="{held_forward}"
+            held_lateral="{held_lateral}" held_yaw="{held_yaw}"
+            node="{node}" server_timeout="{server_timeout}"
+            bt_loop_duration="{bt_loop_duration}"
+            wait_for_service_timeout="{wait_for_service_timeout}"
+            approach_offset="{approach_offset}" drop_robot_offset="{drop_robot_offset}"/>
+      </Sequence>
+      <SubTree ID="GraspHere" box="{box}" grasp_timeout="8.0"
+          held_forward="{held_forward}"
+          held_lateral="{held_lateral}" held_yaw="{held_yaw}"
+          node="{node}" server_timeout="{server_timeout}"
+          bt_loop_duration="{bt_loop_duration}"
+          wait_for_service_timeout="{wait_for_service_timeout}"
+          approach_offset="{approach_offset}" drop_robot_offset="{drop_robot_offset}"/>
+    </Fallback>
+  </BehaviorTree>
+
+  <!-- Complete pickup stage: primary approach, then a safe side change if the
+       selected side cannot be reached. -->
+  <BehaviorTree ID="Pickup">
+    <Sequence>
+      <Fallback name="BoxApproach">
+        <SubTree ID="ApproachAndGrasp" approach="{approach}" touch="{touch}"
+            box="{box_target}" held_forward="{held_forward}"
+            held_lateral="{held_lateral}" held_yaw="{held_yaw}"
+            node="{node}" server_timeout="{server_timeout}"
+            bt_loop_duration="{bt_loop_duration}"
+            wait_for_service_timeout="{wait_for_service_timeout}"
+            approach_offset="{approach_offset}" drop_robot_offset="{drop_robot_offset}"/>
+        <Sequence>
+          <!-- Always clear the current area before trying the other side. -->
+          <Sequence>
+            <SelectEscape distance="0.35" escape="{escape}"/>
+            <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
+                max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
+          </Sequence>
+          <RequireSelectedObstacle box_target="{box_target}" timeout="2.5"/>
+          <HasAlternate has_alternate="{has_alternate}"/>
+          <SubTree ID="ApproachAndGrasp"
+              approach="{approach_alternate}" touch="{touch_alternate}"
+              box="{box_target}"
+              held_forward="{held_forward}"
+              held_lateral="{held_lateral}" held_yaw="{held_yaw}"
+              node="{node}" server_timeout="{server_timeout}"
+              bt_loop_duration="{bt_loop_duration}"
+              wait_for_service_timeout="{wait_for_service_timeout}"
+              approach_offset="{approach_offset}"
+              drop_robot_offset="{drop_robot_offset}"/>
+        </Sequence>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- Complete deposit stage: route to the drop, recover from a failed route
+       with a safe local escape before any direct move, align, release, and
+       retreat.  A direct move from the current pose is only allowed when the
+       drop is already close; long moves must succeed through Nav2. -->
+  <BehaviorTree ID="Deposit">
+    <Sequence>
+      <Fallback name="DropNavigation">
+        <Timeout msec="30000">
+          <NavigateToPose goal="{drop_via}"/>
+        </Timeout>
+        <Sequence>
+          <HasAlternate has_alternate="{has_drop_alternate}"/>
+          <Timeout msec="20000">
+            <NavigateToPose goal="{drop_alternate}"/>
+          </Timeout>
+        </Sequence>
+        <Sequence name="DropRecovery">
+          <SelectEscape distance="0.35" escape="{escape}"/>
+          <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
+              max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
+          <Timeout msec="30000">
+            <NavigateToPose goal="{drop_via}"/>
+          </Timeout>
+        </Sequence>
+        <DriveToGoal goal="{drop}" timeout="30.0" tolerance="0.08"
+            max_distance="0.40" yaw_tolerance="0.05"/>
+      </Fallback>
+      <DriveToGoal goal="{drop}" timeout="10.0" tolerance="0.05"
+          max_distance="0.40" yaw_tolerance="0.05"/>
+      <Grab enable="false" service_name="/vacuum/front"/>
+      <CountDrop drop_count="{drop_count}" drop_box="{drop_box}"
+          drop_index="{drop_index}"/>
+      <Fallback name="PostDropRetreat">
+        <Sequence>
+          <HasRetreat allow_retreat="{allow_retreat}"/>
+          <Fallback>
+            <DriveToGoal goal="{retreat}" timeout="10.0" tolerance="0.05"
+                max_distance="0.80" min_margin="0.04" yaw_tolerance="0.20"/>
+            <Sequence>
+              <SelectEscape distance="0.20" escape="{escape}"/>
+              <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
+                  max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
+            </Sequence>
+          </Fallback>
+        </Sequence>
+        <AlwaysSucceed/>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+
   <BehaviorTree ID="BoxMission">
     <KeepRunningUntilFailure>
       <Sequence>
         <RetryUntilSuccessful num_attempts="20">
-        <Sequence>
-          <DropBudget drop_count="{drop_count}" max_drops="5"/>
-          <Grab enable="false" service_name="/vacuum/front"/>
+          <Sequence>
+            <DropBudget drop_count="{drop_count}" max_drops="5"/>
 
-          <SelectBox approach="{approach}" touch="{touch}"
-              approach_alternate="{approach_alternate}"
-              touch_alternate="{touch_alternate}"
-              has_alternate="{has_alternate}"
-              box_target="{box_target}"
-              completed_picks="{drop_count}"
-              pickup_group="{pickup_group}"
-              held_forward="{held_forward}"
-              held_lateral="{held_lateral}"
-              held_yaw="{held_yaw}"
-              box_policy="{box_policy}"
-              drop_config="{drop_locations}"/>
-
-          <Fallback name="BoxApproach">
-            <Fallback>
+            <!-- A failed drop must not release the held box.  If the vacuum
+                 still reports attached, skip pickup and retry the deposit
+                 flow from the retained box target. -->
+            <Fallback name="EnsureBoxHeld">
               <Sequence>
-                <Timeout msec="10000">
-                  <NavigateToPose goal="{approach}"/>
-                </Timeout>
-                <DriveToGoal goal="{touch}" timeout="10.0" tolerance="0.03"
-                    max_distance="0.30" min_margin="0.04"/>
-                <CenterGrasp offset="0.225" tolerance="0.02" yaw_tolerance="0.04"
-                    timeout="4.0" box="{box_target}" held_forward="{held_forward}"
-                    held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                <Grab enable="true" service_name="/vacuum/front"/>
-                <SetCorrectedHeld held_forward="{held_forward}" held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                <HoldingBox/>
               </Sequence>
               <Sequence>
-                <!-- Visual final approach from the current pose. -->
-                <CenterGrasp offset="0.225" tolerance="0.02" yaw_tolerance="0.04"
-                    timeout="8.0" box="{box_target}" held_forward="{held_forward}"
-                    held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                <Grab enable="true" service_name="/vacuum/front"/>
-                <SetCorrectedHeld held_forward="{held_forward}" held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                <Grab enable="false" service_name="/vacuum/front"/>
+                <SelectBox approach="{approach}" touch="{touch}"
+                    approach_alternate="{approach_alternate}"
+                    touch_alternate="{touch_alternate}"
+                    has_alternate="{has_alternate}"
+                    box_target="{box_target}"
+                    completed_picks="{drop_count}"
+                    pickup_group="{pickup_group}"
+                    held_forward="{held_forward}"
+                    held_lateral="{held_lateral}"
+                    held_yaw="{held_yaw}"
+                    box_policy="{box_policy}"
+                    drop_config="{drop_locations}"/>
+                <SubTree ID="Pickup"
+                    approach="{approach}" touch="{touch}"
+                    approach_alternate="{approach_alternate}"
+                    touch_alternate="{touch_alternate}"
+                    has_alternate="{has_alternate}"
+                    box_target="{box_target}"
+                    held_forward="{held_forward}"
+                    held_lateral="{held_lateral}" held_yaw="{held_yaw}"
+                    node="{node}" server_timeout="{server_timeout}"
+                    bt_loop_duration="{bt_loop_duration}"
+                    wait_for_service_timeout="{wait_for_service_timeout}"
+                    approach_offset="{approach_offset}"
+                    drop_robot_offset="{drop_robot_offset}"/>
               </Sequence>
             </Fallback>
-            <Sequence>
-              <!-- Always create clearance after a failed primary approach;
-                   the alternate side may not exist. -->
-<Sequence>
-                <SelectEscape distance="0.35" escape="{escape}"/>
-                <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
-                    max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
-              </Sequence>
-              <RequireSelectedObstacle box_target="{box_target}" timeout="2.5"/>
-              <HasAlternate has_alternate="{has_alternate}"/>
+
+            <!-- Only clear an edge overhang. Normally route straight from the
+                 grasp pose; backing up every time is wasted.  This also runs
+                 after a held deposit retry, using whichever box target remains
+                 active. -->
+            <Fallback name="PickupEdgeClearance">
+              <PickupClearanceOk/>
               <Fallback>
+                <DriveToGoal goal="{approach}" timeout="8.0" tolerance="0.06"
+                    max_distance="0.50" min_margin="0.04" yaw_tolerance="0.20"/>
                 <Sequence>
-                  <Timeout msec="15000">
-                    <NavigateToPose goal="{approach_alternate}"/>
-                  </Timeout>
-                  <DriveToGoal goal="{touch_alternate}" timeout="10.0" tolerance="0.03"
-                      max_distance="0.30" min_margin="0.04"/>
-                  <CenterGrasp offset="0.225" tolerance="0.02" yaw_tolerance="0.04"
-                      timeout="4.0" box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                  <Grab enable="true" service_name="/vacuum/front"/>
-                  <SetCorrectedHeld held_forward="{held_forward}" held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                </Sequence>
-                <Sequence>
-                  <CenterGrasp offset="0.225" tolerance="0.02" yaw_tolerance="0.04"
-                      timeout="8.0" box="{box_target}" held_forward="{held_forward}"
-                      held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
-                  <Grab enable="true" service_name="/vacuum/front"/>
-                  <SetCorrectedHeld held_forward="{held_forward}" held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+                  <SelectEscape distance="0.20" escape="{escape}"/>
+                  <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
+                      max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
                 </Sequence>
               </Fallback>
-            </Sequence>
-          </Fallback>
-
-          <!-- Only clear an edge overhang.  Normally the robot can route
-               straight from the grasp pose; backing up every time is wasted. -->
-          <Fallback name="PickupEdgeClearance">
-            <PickupClearanceOk/>
-            <Fallback>
-              <DriveToGoal goal="{approach}" timeout="8.0" tolerance="0.06"
-                  max_distance="0.50" min_margin="0.04" yaw_tolerance="0.20"/>
-              <Sequence>
-                <SelectEscape distance="0.20" escape="{escape}"/>
-                <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
-                    max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
-              </Sequence>
             </Fallback>
-          </Fallback>
 
-          <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
-              drop_box="{drop_box}" drop_config="{drop_locations}"
-              box_policy="{box_policy}" has_drop_alternate="{has_drop_alternate}"
-              pickup_group="{pickup_group}"
-              box_target="{box_target}"
-              retreat="{retreat}" drop_via="{drop_via}" allow_retreat="{allow_retreat}"
-              held_forward="{held_forward}" held_lateral="{held_lateral}"
-              held_yaw="{held_yaw}"/>
-          <Fallback name="DropNavigation">
-            <Timeout msec="30000">
-              <NavigateToPose goal="{drop_via}"/>
-            </Timeout>
-            <Sequence>
-              <HasAlternate has_alternate="{has_drop_alternate}"/>
-              <Timeout msec="20000">
-                <NavigateToPose goal="{drop_alternate}"/>
-              </Timeout>
-            </Sequence>
-            <DriveToGoal goal="{drop}" timeout="30.0" tolerance="0.08"
-                max_distance="1.2" yaw_tolerance="0.05"/>
-          </Fallback>
-          <DriveToGoal goal="{drop}" timeout="10.0" tolerance="0.05"
-              max_distance="0.40" yaw_tolerance="0.05"/>
-          <Grab enable="false" service_name="/vacuum/front"/>
-          <CountDrop drop_count="{drop_count}" drop_box="{drop_box}"/>
-          <Fallback name="PostDropRetreat">
-            <Sequence>
-              <HasRetreat allow_retreat="{allow_retreat}"/>
-              <Fallback>
-                <DriveToGoal goal="{retreat}" timeout="10.0" tolerance="0.05"
-                    max_distance="0.80" min_margin="0.04" yaw_tolerance="0.20"/>
-<Sequence>
-                <SelectEscape distance="0.20" escape="{escape}"/>
-                <DriveToGoal goal="{escape}" timeout="6.0" tolerance="0.06"
-                    max_distance="0.60" min_margin="0.04" yaw_tolerance="0.40"/>
-              </Sequence>
-              </Fallback>
-            </Sequence>
-            <AlwaysSucceed/>
-          </Fallback>
-        </Sequence>
+            <SelectDrop drop="{drop}" drop_alternate="{drop_alternate}"
+                drop_box="{drop_box}" drop_config="{drop_locations}"
+                box_policy="{box_policy}"
+                has_drop_alternate="{has_drop_alternate}"
+                pickup_group="{pickup_group}" box_target="{box_target}"
+                retreat="{retreat}" drop_via="{drop_via}"
+                allow_retreat="{allow_retreat}"
+                drop_index="{drop_index}"
+                held_forward="{held_forward}"
+                held_lateral="{held_lateral}" held_yaw="{held_yaw}"/>
+
+            <Fallback name="DepositAttempt">
+              <SubTree ID="Deposit" drop="{drop}"
+                  drop_alternate="{drop_alternate}" drop_box="{drop_box}"
+                  has_drop_alternate="{has_drop_alternate}"
+                  retreat="{retreat}" drop_via="{drop_via}"
+                  allow_retreat="{allow_retreat}" drop_count="{drop_count}"
+                  drop_index="{drop_index}" node="{node}" server_timeout="{server_timeout}"
+                  bt_loop_duration="{bt_loop_duration}"
+                  wait_for_service_timeout="{wait_for_service_timeout}"/>
+              <RetryPause msec="2000"/>
+            </Fallback>
+          </Sequence>
         </RetryUntilSuccessful>
       </Sequence>
     </KeepRunningUntilFailure>

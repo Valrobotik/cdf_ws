@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "behaviortree_cpp/bt_factory.h"
+#include "bnav/mission_settings.hpp"
 #include "geometry_msgs/msg/pose_array.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/pose_with_covariance_stamped.hpp"
@@ -34,6 +36,35 @@
 
 namespace
 {
+
+std::vector<size_t> completed_drop_indices;
+std::mutex completed_drops_mutex;
+
+bnav::MissionSettings & mission_config()
+{
+  static bnav::MissionSettings settings;
+  return settings;
+}
+
+void init_mission_config(const nav2::LifecycleNode * node)
+{
+  static std::once_flag once;
+  std::call_once(once, [node]() {
+      std::string path;
+      if (node != nullptr && node->has_parameter("box_policy")) {
+        path = node->get_parameter("box_policy").as_string();
+      }
+      mission_config() = bnav::load_mission_settings(path);
+      if (node != nullptr) {
+        const auto & m = mission_config();
+        RCLCPP_INFO(
+          node->get_logger(),
+          "Mission settings loaded from %s (approach %.3f, drop order %s)",
+          path.empty() ? "<defaults>" : path.c_str(), m.approach_offset,
+          m.ungrouped_depot_order.c_str());
+      }
+    });
+}
 
 // Live view of the global costmap used by the goal selectors.  The costmap
 // topic is written by Nav2; a goal cell with lethal cost cannot be planned to
@@ -110,22 +141,6 @@ struct DropConfig
   std::string frame;
   std::vector<DropLocation> locations;
 };
-
-// Fixed geometry of this robot and its play area. Keeping these here avoids
-// repeating constants as BehaviorTree ports.
-constexpr double kApproachOffset = 0.225;   // box centre -> touch pose distance
-constexpr double kPreGraspDistance = 0.20;  // stand-off before the touch pose
-constexpr double kAttemptTolerance = 0.08;  // same box if within this distance
-constexpr double kDropClearance = 0.25;     // box is at a deposit if closer than this
-constexpr double kDropRobotOffset = 0.215;  // box centre -> robot base offset
-constexpr double kDropFootprintRadius = 0.33;  // held footprint clearance check
-constexpr double kTableCenterX = 1.5;       // table centre, used to pick inside side
-constexpr double kTableCenterY = 1.0;       // table centre, used to pick inside side
-constexpr double kTableXMin = 0.0;          // playable table bounds used to reject
-constexpr double kTableXMax = 3.0;          // an unreachable alternate side
-constexpr double kTableYMin = 0.0;
-constexpr double kTableYMax = 2.0;
-constexpr double kRobotSafetyMargin = 0.20;  // base_link minimum distance from an edge
 
 DropConfig parse_drop_config(const std::string & spec)
 {
@@ -291,6 +306,7 @@ public:
   : BT::SyncActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     sub_node_ = rclcpp::Node::make_shared("box_selector");
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(sub_node_->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -383,8 +399,8 @@ public:
 
     geometry_msgs::msg::PoseStamped center_table;
     center_table.header.frame_id = table_frame;
-    center_table.pose.position.x = kTableCenterX;
-    center_table.pose.position.y = kTableCenterY;
+    center_table.pose.position.x = mission_config().table_center_x;
+    center_table.pose.position.y = mission_config().table_center_y;
     center_table.pose.orientation.w = 1.0;
 
     geometry_msgs::msg::PoseStamped center_map;
@@ -439,12 +455,12 @@ public:
       std::lock_guard<std::mutex> lock(deposited_mutex_);
       deposited = deposited_;
     }
-    constexpr double kDepositedClearance = 0.30;
     const auto near_deposited = [&](const geometry_msgs::msg::PoseStamped & p) {
         for (const auto & d : deposited) {
           if (std::hypot(
               p.pose.position.x - d.pose.position.x,
-              p.pose.position.y - d.pose.position.y) < kDepositedClearance)
+              p.pose.position.y - d.pose.position.y) <
+            mission_config().deposited_clearance)
           {
             return true;
           }
@@ -472,7 +488,7 @@ public:
       bool at_deposit = false;
       for (const auto & p : drop_points_map) {
         if (std::hypot(box_map.pose.position.x - p.first,
-            box_map.pose.position.y - p.second) < kDropClearance)
+            box_map.pose.position.y - p.second) < mission_config().drop_clearance)
         {
           at_deposit = true;
           break;
@@ -484,7 +500,7 @@ public:
       bool attempted = false;
       for (const auto & p : attempted_) {
         if (std::hypot(box_map.pose.position.x - p.first,
-            box_map.pose.position.y - p.second) < kAttemptTolerance)
+            box_map.pose.position.y - p.second) < mission_config().attempt_tolerance)
         {
           attempted = true;
           break;
@@ -603,10 +619,10 @@ public:
         return score_box(a) > score_box(b);
       });
     const auto in_table = [](const geometry_msgs::msg::PoseStamped & pose) {
-        return pose.pose.position.x >= kTableXMin + kRobotSafetyMargin &&
-               pose.pose.position.x <= kTableXMax - kRobotSafetyMargin &&
-               pose.pose.position.y >= kTableYMin + kRobotSafetyMargin &&
-               pose.pose.position.y <= kTableYMax - kRobotSafetyMargin;
+        return pose.pose.position.x >= mission_config().table_x_min + mission_config().robot_safety_margin &&
+               pose.pose.position.x <= mission_config().table_x_max - mission_config().robot_safety_margin &&
+               pose.pose.position.y >= mission_config().table_y_min + mission_config().robot_safety_margin &&
+               pose.pose.position.y <= mission_config().table_y_max - mission_config().robot_safety_margin;
       };
 
     for (const auto & box_map : ordered_boxes) {
@@ -627,8 +643,8 @@ public:
       const auto make_touch = [&](double nx_side, double ny_side) {
           geometry_msgs::msg::PoseStamped touch;
           touch.header = box_map.header;
-          touch.pose.position.x = box_map.pose.position.x + kApproachOffset * nx_side;
-          touch.pose.position.y = box_map.pose.position.y + kApproachOffset * ny_side;
+          touch.pose.position.x = box_map.pose.position.x + mission_config().approach_offset * nx_side;
+          touch.pose.position.y = box_map.pose.position.y + mission_config().approach_offset * ny_side;
           const double yaw = std::atan2(
             box_map.pose.position.y - touch.pose.position.y,
             box_map.pose.position.x - touch.pose.position.x);
@@ -636,7 +652,7 @@ public:
           touch.pose.orientation.w = std::cos(yaw / 2.0);
           return touch;
         };
-      const double approach_distance = is_last_pick ? 0.0 : kPreGraspDistance;
+      const double approach_distance = mission_config().pre_grasp_distance;
       const auto make_approach = [&](const geometry_msgs::msg::PoseStamped & touch,
           double nx_side, double ny_side) {
           geometry_msgs::msg::PoseStamped approach = touch;
@@ -754,7 +770,7 @@ public:
       setOutput("box_target", box_map);
       // A successful CenterGrasp overwrites this with its live measurement.
       // Keeping a sane default lets a direct Grab at the touch pose proceed.
-      setOutput("held_forward", kApproachOffset);
+      setOutput("held_forward", mission_config().approach_offset);
       setOutput("held_lateral", 0.0);
       setOutput("held_yaw", -M_PI / 2.0);
       setOutput("pickup_group", pickup_group);
@@ -794,6 +810,7 @@ public:
   : BT::SyncActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     sub_node_ = rclcpp::Node::make_shared("drop_selector");
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(sub_node_->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
@@ -823,7 +840,7 @@ public:
       BT::InputPort<std::string>(
         "drop_config", "", "deposit frame and locations: frame;x,y,yaw;..."),
       BT::InputPort<double>(
-        "held_forward", kDropRobotOffset, "picked box centre ahead of base_link"),
+        "held_forward", mission_config().drop_robot_offset, "picked box centre ahead of base_link"),
       BT::InputPort<double>(
         "held_lateral", 0.0, "picked box centre left of base_link"),
       BT::InputPort<double>(
@@ -843,6 +860,7 @@ public:
       BT::OutputPort<geometry_msgs::msg::PoseStamped>("drop_via"),
       BT::OutputPort<bool>("allow_retreat", "do a post-drop backup after the final drop"),
       BT::OutputPort<bool>("has_drop_alternate"),
+      BT::OutputPort<int>("drop_index", "selected depot index"),
     };
   }
 
@@ -850,13 +868,17 @@ public:
   {
     std::string spec;
     getInput("drop_config", spec);
-    double held_forward = kDropRobotOffset;
+    double held_forward = mission_config().drop_robot_offset;
     double held_lateral = 0.0;
     double held_yaw = -M_PI / 2.0;
     getInput("held_forward", held_forward);
     getInput("held_lateral", held_lateral);
     getInput("held_yaw", held_yaw);
     const auto drop_config = parse_drop_config(spec);
+    {
+      std::lock_guard<std::mutex> lock(completed_drops_mutex);
+      used_.assign(completed_drop_indices.begin(), completed_drop_indices.end());
+    }
     std::string box_policy_path;
     getInput("box_policy", box_policy_path);
     const BoxPolicy policy = load_box_policy(box_policy_path);
@@ -971,7 +993,8 @@ public:
         // first.  That keeps the lower 45-degree depot empty until the next
         // lower pickup has been collected.  Grouped pickups still use the
         // nearest matching depot.
-        const bool prefer_upper = pickup_group.empty();
+        const bool prefer_upper = pickup_group.empty() &&
+          mission_config().ungrouped_depot_order != "nearest";
         std::stable_sort(
           location_order.begin(), location_order.end(),
           [&distances, &target_ys, prefer_upper](size_t a, size_t b) {
@@ -1063,8 +1086,8 @@ public:
           const double x = pose.pose.position.x;
           const double y = pose.pose.position.y;
           return std::min(
-            std::min(x - kTableXMin, kTableXMax - x),
-            std::min(y - kTableYMin, kTableYMax - y)) - kDropFootprintRadius;
+            std::min(x - mission_config().table_x_min, mission_config().table_x_max - x),
+            std::min(y - mission_config().table_y_min, mission_config().table_y_max - y)) - mission_config().drop_footprint_radius;
         };
       const auto is_occupied = [&](const geometry_msgs::msg::PoseStamped & pose) {
           if (costmap_->is_lethal(pose.pose.position.x, pose.pose.position.y)) {
@@ -1075,13 +1098,13 @@ public:
             // obstacle. Ignoring it lets the selector use the clear side.
             if (std::hypot(
                 box.pose.position.x - target_map.pose.position.x,
-                box.pose.position.y - target_map.pose.position.y) < kDropClearance)
+                box.pose.position.y - target_map.pose.position.y) < mission_config().drop_clearance)
             {
               continue;
             }
             if (std::hypot(
                 box.pose.position.x - pose.pose.position.x,
-                box.pose.position.y - pose.pose.position.y) < kDropClearance)
+                box.pose.position.y - pose.pose.position.y) < mission_config().drop_clearance)
             {
               return true;
             }
@@ -1099,10 +1122,10 @@ public:
       bool primary_inside = false;
       if (required_active) {
         const double primary_center_distance = std::hypot(
-          drop.pose.position.x - kTableCenterX, drop.pose.position.y - kTableCenterY);
+          drop.pose.position.x - mission_config().table_center_x, drop.pose.position.y - mission_config().table_center_y);
         const double alternate_center_distance = std::hypot(
-          drop_alternate.pose.position.x - kTableCenterX,
-          drop_alternate.pose.position.y - kTableCenterY);
+          drop_alternate.pose.position.x - mission_config().table_center_x,
+          drop_alternate.pose.position.y - mission_config().table_center_y);
         primary_inside = primary_center_distance < alternate_center_distance;
         bool required_use_alternate = false;
         if (required_side == "alternate") {
@@ -1163,7 +1186,7 @@ public:
           drop_map.pose.position.y - target_map.pose.position.y,
           drop_map.pose.position.x - target_map.pose.position.x);
         const double retreat_radii[] = {
-          kDropRobotOffset + 0.30, kDropRobotOffset + 0.18, kDropRobotOffset + 0.10};
+          mission_config().drop_robot_offset + 0.30, mission_config().drop_robot_offset + 0.18, mission_config().drop_robot_offset + 0.10};
         double best_angle_cost = 1.0e9;
         double best_fallback_clearance = -1.0;
         geometry_msgs::msg::PoseStamped fallback_retreat = drop_map;
@@ -1174,8 +1197,8 @@ public:
           for (double retreat_radius : retreat_radii) {
             const double x = target_map.pose.position.x + retreat_radius * std::cos(angle);
             const double y = target_map.pose.position.y + retreat_radius * std::sin(angle);
-            if (x < kRobotSafetyMargin + 0.02 || x > kTableXMax - kRobotSafetyMargin - 0.02 ||
-              y < kRobotSafetyMargin + 0.02 || y > kTableYMax - kRobotSafetyMargin - 0.02 ||
+            if (x < mission_config().robot_safety_margin + mission_config().escape_edge_margin || x > mission_config().table_x_max - mission_config().robot_safety_margin - 0.02 ||
+              y < mission_config().robot_safety_margin + mission_config().escape_edge_margin || y > mission_config().table_y_max - mission_config().robot_safety_margin - 0.02 ||
               costmap_->is_lethal(x, y))
             {
               continue;
@@ -1184,7 +1207,7 @@ public:
             for (const auto & box : boxes_map) {
               if (std::hypot(
                   box.pose.position.x - target_map.pose.position.x,
-                  box.pose.position.y - target_map.pose.position.y) < kDropClearance)
+                  box.pose.position.y - target_map.pose.position.y) < mission_config().drop_clearance)
               {
                 continue;
               }
@@ -1221,7 +1244,6 @@ public:
         retreat_map = drop_map;
       }
       geometry_msgs::msg::PoseStamped drop_via = drop_map;
-      used_.push_back(i);
       setOutput("drop", drop_map);
       setOutput("drop_alternate", drop_alternate_map);
       setOutput("drop_pre", drop_pre_map);
@@ -1231,6 +1253,7 @@ public:
       setOutput("drop_via", drop_via);
       setOutput("allow_retreat", !final_drop);
       setOutput("has_drop_alternate", has_drop_alternate);
+      setOutput("drop_index", static_cast<int>(i));
       RCLCPP_INFO(
         node_->get_logger(),
         "Selected drop location %zu (box %.3f, %.3f; robot %.3f, %.3f); "
@@ -1300,6 +1323,7 @@ public:
   : BT::StatefulActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     cmd_pub_ = node_->create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
     pose_sub_ = rclcpp::create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
       *node_, "/pose", rclcpp::QoS(10),
@@ -1333,7 +1357,7 @@ public:
     getInput("max_distance", max_distance_);
     getInput("min_margin", min_margin_);
     getInput("yaw_tolerance", yaw_tolerance_);
-    const double margin = std::max(min_margin_, kRobotSafetyMargin);
+    const double margin = std::max(min_margin_, mission_config().robot_safety_margin);
     if (goal_.pose.position.x < margin || goal_.pose.position.x > 3.0 - margin ||
       goal_.pose.position.y < margin || goal_.pose.position.y > 2.0 - margin)
     {
@@ -1341,6 +1365,7 @@ public:
       return BT::NodeStatus::FAILURE;
     }
     start_ = std::chrono::steady_clock::now();
+    start_checked_ = false;
     settle_started_ = false;
     RCLCPP_INFO(
       node_->get_logger(), "DriveToGoal start target %.2f, %.2f",
@@ -1385,7 +1410,7 @@ public:
         return BT::NodeStatus::FAILURE;
       }
     }
-    const double margin = std::max(min_margin_, kRobotSafetyMargin);
+    const double margin = std::max(min_margin_, mission_config().robot_safety_margin);
     if (pose_.position.x < margin || pose_.position.x > 3.0 - margin ||
       pose_.position.y < margin || pose_.position.y > 2.0 - margin)
     {
@@ -1482,6 +1507,7 @@ public:
   : BT::StatefulActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     cmd_pub_ = node_->create_publisher<geometry_msgs::msg::TwistStamped>("/cmd_vel", 10);
     boxes_sub_ = rclcpp::create_subscription<geometry_msgs::msg::PoseArray>(
       *node_, "/aruco/boxes", rclcpp::QoS(10),
@@ -1661,6 +1687,7 @@ public:
   : BT::SyncActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
   }
@@ -1718,6 +1745,9 @@ public:
   {
     return {
       BT::InputPort<double>("held_lateral", 0.0, "measured lateral offset"),
+      BT::InputPort<double>(
+        "drop_offset", bnav::MissionSettings{}.drop_robot_offset,
+        "expected box-centre held offset after vacuum correction"),
       BT::OutputPort<double>("held_forward", "corrected held forward offset"),
       BT::OutputPort<double>("held_yaw", "corrected held yaw"),
     };
@@ -1726,11 +1756,13 @@ public:
   BT::NodeStatus tick() override
   {
     double lateral = 0.0;
+    double drop_offset = mission_config().drop_robot_offset;
     getInput("held_lateral", lateral);
+    getInput("drop_offset", drop_offset);
     // The vacuum plugin places the long face 55 mm ahead of the cup link,
     // which is 0.160 m ahead of base_link, and turns the long axis across
     // the robot heading.
-    setOutput("held_forward", 0.215);
+    setOutput("held_forward", drop_offset);
     setOutput("held_yaw", M_PI / 2.0);
     return BT::NodeStatus::SUCCESS;
   }
@@ -1743,6 +1775,7 @@ public:
   : BT::SyncActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(node_->get_clock());
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
   }
@@ -1761,12 +1794,12 @@ public:
       const std::pair<double, double> held_points[] = {
         {0.270, 0.160}, {0.270, -0.160}, {0.160, -0.160}, {0.160, -0.140},
         {-0.160, -0.140}, {-0.160, 0.140}, {0.160, 0.140}, {0.160, 0.160}};
-      constexpr double edge = 0.12;
+      const double edge = mission_config().pickup_edge_clearance;
       for (const auto & point : held_points) {
         const double wx = x + c * point.first - s * point.second;
         const double wy = y + s * point.first + c * point.second;
-        if (wx < edge || wx > kTableXMax - edge ||
-          wy < edge || wy > kTableYMax - edge)
+        if (wx < edge || wx > mission_config().table_x_max - edge ||
+          wy < edge || wy > mission_config().table_y_max - edge)
         {
           RCLCPP_INFO(
             node_->get_logger(),
@@ -1794,6 +1827,7 @@ public:
   : BT::SyncActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     sub_node_ = std::make_shared<rclcpp::Node>("require_selected_obstacle_sub_node");
     costmap_ = std::make_shared<CostmapCache>(sub_node_);
     sub_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
@@ -1871,6 +1905,7 @@ public:
   : BT::SyncActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     sub_node_ = std::make_shared<rclcpp::Node>("select_escape_sub_node");
     costmap_ = std::make_shared<CostmapCache>(sub_node_);
     sub_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
@@ -1914,36 +1949,53 @@ public:
       escape.pose.position.z = 0.0;
       escape.pose.orientation = tf.transform.rotation;
       double best_score = 1.0e9;
-      for (int k = 0; k < 24; ++k) {
-        const double angle = 2.0 * M_PI * k / 24.0;
-        const double tx = x + distance * std::cos(angle);
-        const double ty = y + distance * std::sin(angle);
-        const double edge = kRobotSafetyMargin + 0.02;
-        if (tx < edge || tx > kTableXMax - edge || ty < edge || ty > kTableYMax - edge) {
-          continue;
-        }
-        double max_cost = 0.0;
-        bool blocked = false;
-        for (int step = 1; step <= 4; ++step) {
-          const double t = 0.25 * step;
-          const int cost = costmap_->cost_at(x + t * (tx - x), y + t * (ty - y));
-          if (cost >= 99) {
-            blocked = true;
-            break;
+      const double edge = mission_config().robot_safety_margin +
+        mission_config().escape_edge_margin;
+      // Start at the requested minimum stand-off, then try progressively
+      // farther points.  A tight finished wall can leave every point at the
+      // nominal distance still inside the global inflation; the planner will
+      // then reject the robot's current start as occupied.  The longer search
+      // finds a genuinely low-cost cell while still preferring the shortest
+      // escape that clears the start.
+      for (int k = 0; k < 36; ++k) {
+        const double angle = 2.0 * M_PI * k / 36.0;
+        for (double radius = std::max(0.20, distance);
+          radius <= 0.55 + 1.0e-6; radius += 0.10)
+        {
+          const double tx = x + radius * std::cos(angle);
+          const double ty = y + radius * std::sin(angle);
+          if (tx < edge || tx > mission_config().table_x_max - edge ||
+            ty < edge || ty > mission_config().table_y_max - edge)
+          {
+            continue;
           }
-          max_cost = std::max(max_cost, static_cast<double>(cost));
-        }
-        if (blocked) {
-          continue;
-        }
-        // Strongly prefer clearance; only break ties toward reversing.
-        const double deviation = std::abs(
-          std::remainder(angle - (yaw + M_PI), 2.0 * M_PI));
-        const double score = max_cost + 2.0 * deviation;
-        if (score < best_score) {
-          best_score = score;
-          escape.pose.position.x = tx;
-          escape.pose.position.y = ty;
+          double max_cost = 0.0;
+          bool hard_blocked = false;
+          for (int step = 1; step <= 10; ++step) {
+            const double t = radius * static_cast<double>(step) / 10.0;
+            const int cost = costmap_->cost_at(
+              x + t * std::cos(angle), y + t * std::sin(angle));
+            max_cost = std::max(max_cost, static_cast<double>(cost));
+            // The intentional start escape may pass through the robot's own
+            // inflated cell, but must not drive through a later hard obstacle.
+            if (t > 0.25 && cost >= 99) {
+              hard_blocked = true;
+              break;
+            }
+          }
+          if (hard_blocked) {
+            continue;
+          }
+          const int endpoint_cost = costmap_->cost_at(tx, ty);
+          const double deviation = std::abs(
+            std::remainder(angle - (yaw + M_PI), 2.0 * M_PI));
+          const double score = 3.0 * endpoint_cost + max_cost +
+            2.0 * deviation + 0.5 * radius;
+          if (score < best_score) {
+            best_score = score;
+            escape.pose.position.x = tx;
+            escape.pose.position.y = ty;
+          }
         }
       }
       if (best_score > 1.0e8) {
@@ -1954,19 +2006,19 @@ public:
         fallback.header = escape.header;
         fallback.pose.orientation = escape.pose.orientation;
         const double reverse_angle = yaw + M_PI;
-        const double edge = kRobotSafetyMargin + 0.02;
+        const double edge = mission_config().robot_safety_margin + mission_config().escape_edge_margin;
         double fx = x + 0.18 * std::cos(reverse_angle);
         double fy = y + 0.18 * std::sin(reverse_angle);
-        if (fx < edge || fx > kTableXMax - edge ||
-          fy < edge || fy > kTableYMax - edge)
+        if (fx < edge || fx > mission_config().table_x_max - edge ||
+          fy < edge || fy > mission_config().table_y_max - edge)
         {
           const double to_center = std::atan2(
-            kTableCenterY - y, kTableCenterX - x);
+            mission_config().table_center_y - y, mission_config().table_center_x - x);
           fx = x + 0.18 * std::cos(to_center);
           fy = y + 0.18 * std::sin(to_center);
         }
-        fallback.pose.position.x = std::clamp(fx, edge, kTableXMax - edge);
-        fallback.pose.position.y = std::clamp(fy, edge, kTableYMax - edge);
+        fallback.pose.position.x = std::clamp(fx, edge, mission_config().table_x_max - edge);
+        fallback.pose.position.y = std::clamp(fy, edge, mission_config().table_y_max - edge);
         setOutput("escape", fallback);
         RCLCPP_WARN(
           node_->get_logger(), "No perfect escape; using straight-away fallback %.2f, %.2f",
@@ -2029,6 +2081,7 @@ public:
   : BT::SyncActionNode(name, conf)
   {
     node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    init_mission_config(node_.get());
     deposited_pub_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>(
       "/box_mission/deposited_box", 10);
   }
@@ -2038,13 +2091,25 @@ public:
     return {
       BT::BidirectionalPort<int>("drop_count", 0, "successful drops"),
       BT::InputPort<geometry_msgs::msg::PoseStamped>("drop_box"),
+      BT::InputPort<int>("drop_index", -1, "confirmed depot index"),
     };
   }
 
   BT::NodeStatus tick() override
   {
     int count = 0;
+    int drop_index = -1;
     getInput("drop_count", count);
+    getInput("drop_index", drop_index);
+    if (drop_index >= 0) {
+      std::lock_guard<std::mutex> lock(completed_drops_mutex);
+      if (std::find(
+          completed_drop_indices.begin(), completed_drop_indices.end(),
+          static_cast<size_t>(drop_index)) == completed_drop_indices.end())
+      {
+        completed_drop_indices.push_back(static_cast<size_t>(drop_index));
+      }
+    }
     geometry_msgs::msg::PoseStamped placed;
     if (getInput("drop_box", placed) && deposited_pub_) {
       placed.header.stamp = node_->now();
@@ -2077,6 +2142,83 @@ public:
     getInput("has_alternate", has_alternate);
     return has_alternate ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
   }
+};
+
+class RetryPause : public BT::StatefulActionNode
+{
+public:
+  RetryPause(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::StatefulActionNode(name, conf) {}
+
+  static BT::PortsList providedPorts()
+  {
+    return {BT::InputPort<int>("msec", 2000, "pause before the next retry")};
+  }
+
+  BT::NodeStatus onStart() override
+  {
+    getInput("msec", msec_);
+    started_ = std::chrono::steady_clock::now();
+    return BT::NodeStatus::RUNNING;
+  }
+
+  BT::NodeStatus onRunning() override
+  {
+    if (std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started_).count() * 1000.0 >= msec_)
+    {
+      return BT::NodeStatus::FAILURE;
+    }
+    return BT::NodeStatus::RUNNING;
+  }
+
+  void onHalted() override {}
+
+private:
+  int msec_{2000};
+  std::chrono::steady_clock::time_point started_{};
+};
+
+class HoldingBox : public BT::ConditionNode
+{
+public:
+  HoldingBox(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::ConditionNode(name, conf)
+  {
+    node_ = conf.blackboard->get<nav2::LifecycleNode::SharedPtr>("node");
+    sub_node_ = rclcpp::Node::make_shared("holding_box_observer");
+    attached_sub_ = sub_node_->create_subscription<std_msgs::msg::Bool>(
+      "/vacuum/front/attached", rclcpp::QoS(10),
+      [this](const std_msgs::msg::Bool::SharedPtr msg) {
+        attached_.store(msg->data);
+      });
+    sub_executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>();
+    sub_executor_->add_node(sub_node_);
+    sub_thread_ = std::thread([this]() {sub_executor_->spin();});
+  }
+
+  ~HoldingBox() override
+  {
+    sub_executor_->cancel();
+    if (sub_thread_.joinable()) {
+      sub_thread_.join();
+    }
+  }
+
+  static BT::PortsList providedPorts() {return {};}
+
+  BT::NodeStatus tick() override
+  {
+    return attached_.load() ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+  }
+
+private:
+  nav2::LifecycleNode::SharedPtr node_;
+  rclcpp::Node::SharedPtr sub_node_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr attached_sub_;
+  std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> sub_executor_;
+  std::thread sub_thread_;
+  std::atomic<bool> attached_{false};
 };
 
 class Grab : public nav2_behavior_tree::BtServiceNode<std_srvs::srv::SetBool>
@@ -2129,5 +2271,7 @@ void BT_RegisterNodesFromPlugin(BT::BehaviorTreeFactory & factory)
   factory.registerNodeType<PickupClearanceOk>("PickupClearanceOk");
   factory.registerNodeType<SetCorrectedHeld>("SetCorrectedHeld");
   factory.registerNodeType<AlwaysSucceed>("AlwaysSucceed");
+  factory.registerNodeType<HoldingBox>("HoldingBox");
+  factory.registerNodeType<RetryPause>("RetryPause");
   factory.registerNodeType<Grab>("Grab");
 }

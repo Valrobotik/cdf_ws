@@ -11,6 +11,7 @@
 #include "behaviortree_cpp/loggers/abstract_logger.h"
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
+#include "bnav/mission_settings.hpp"
 #include "nav2_behavior_tree/behavior_tree_engine.hpp"
 #include "nav2_msgs/action/navigate_to_pose.hpp"
 #include "nav2_ros_common/lifecycle_node.hpp"
@@ -98,6 +99,7 @@ public:
       "table;0.25,0.4,0;0.7,0.55,0.785398;0.85,1.0,1.570796;0.25,1.6,0;0.7,1.45,-0.785398")),
     box_policy_(node_->declare_parameter<std::string>("box_policy", ""))
   {
+    const auto mission = bnav::load_mission_settings(box_policy_);
     engine_ = std::make_unique<nav2_behavior_tree::BehaviorTreeEngine>(plugin_libs_, node_);
 
     blackboard_ = BT::Blackboard::create();

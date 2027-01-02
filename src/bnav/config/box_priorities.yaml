@@ -14,6 +14,31 @@
 # example sends the left pair to depots 0/1 and the last central vertical
 # box to depot 3 from the wall-interior side; other boxes use free depots.
 
+# Mission geometry and ordering.  These are the values the C++ nodes and the
+# behavior tree use; edit here rather than rebuilding the mission code.
+mission:
+  table:
+    x_min: 0.0
+    x_max: 3.0
+    y_min: 0.0
+    y_max: 2.0
+    center_x: 1.5
+    center_y: 1.0
+  geometry:
+    approach_offset: 0.225
+    pre_grasp_distance: 0.20
+    attempt_tolerance: 0.08
+    drop_clearance: 0.25
+    drop_robot_offset: 0.215
+    drop_footprint_radius: 0.33
+    deposited_clearance: 0.30
+    pickup_edge_clearance: 0.12
+    escape_edge_margin: 0.02
+    robot_safety_margin: 0.20
+  navigation:
+    # upper_first | nearest
+    ungrouped_depot_order: upper_first
+
 pickup:
   total_picks: 5
   side_weights:

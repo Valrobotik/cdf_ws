@@ -67,6 +67,7 @@ install(TARGETS box_mission_bt_nodes
   LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
 
 add_executable(alternate_goals_mission src/alternate_goals_mission_node.cpp)
+target_include_directories(alternate_goals_mission PRIVATE include)
 target_link_libraries(alternate_goals_mission
   rclcpp::rclcpp
   rclcpp_action::rclcpp_action
@@ -75,6 +76,7 @@ target_link_libraries(alternate_goals_mission
   nav2_behavior_tree::nav2_behavior_tree
   nav2_ros_common::nav2_ros_common
   ament_index_cpp::ament_index_cpp
+  yaml-cpp
 )
 install(TARGETS alternate_goals_mission DESTINATION lib/${PROJECT_NAME})
 
